@@ -388,7 +388,7 @@ async function syncSidecarIframes() {
       if (t.type !== 'iframe' || !t.webSocketDebuggerUrl) continue;
       const url = String(t.url || '');
       if (!url.startsWith('plugin://')) continue;
-      if (url.includes('folder-helper') || url.includes('agy-dart')) continue;
+      if (url.includes('swarm--') || url.includes('folder-helper') || url.includes('agy-dart')) continue;
 
       liveIds.add(t.id);
       if (attachedSidecars.get(t.id) === sig) continue;

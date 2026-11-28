@@ -1,37 +1,12 @@
 /* ============================================================================
- * user/custom.css — 渲染提速、文件胶囊高亮与自定义状态图标层
+ * user/custom.css — 适配 chuanban v6.1.0 七套皮肤秒切的增强视觉与圆环遥测层
  * ============================================================================ */
 
-/* 1. 性能提速：关闭 791MB 超大字体 (Sarasa-SuperTTC.ttc) 在侧边栏与历史对话挂载时的 HarfBuzz 复杂字距重算，并精简无效字体回退链 */
-.bg-sidebar a,
-.bg-sidebar button,
-.bg-sidebar [class*="truncate"],
-.bg-sidebar [class*="text-sm"],
-.bg-sidebar [class*="text-xs"],
-aside a,
-aside button {
-  text-rendering: optimizeSpeed !important;
-}
-
+/* 1. 性能提速：侧边栏与分栏独立布局边界，避免流式输出触发跨栏重排（完全释放 v6.1.0 各皮肤原生衬线/无衬线字体切换） */
 [data-testid="conversation-row-sidebar"] {
   contain: layout style;
 }
 
-/* 1.5 对话视口极速排版：跳过 6 个本机不存在的 WebFont 空探测，直接命中本机字体并关闭复杂连字重算（严禁对 .scroll-mt-4 启用 content-visibility: auto 以免与 autoscroll-viewport 的滚动到底部 ResizeObserver 产生高度震荡死循环） */
-[data-testid="autoscroll-viewport"] {
-  text-rendering: optimizeSpeed !important;
-}
-
-[data-testid="autoscroll-viewport"] .select-text,
-[data-testid="autoscroll-viewport"] .prose,
-[data-testid="autoscroll-viewport"] .markdown,
-[data-testid="autoscroll-viewport"] .select-text :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, strong, em, span, div) {
-  font-family: Georgia, 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', 'Microsoft YaHei', sans-serif;
-  text-rendering: optimizeSpeed;
-  font-kerning: none;
-}
-
-/* 1.6 v2.31.0 分栏渲染隔离：右侧产物预览器 (Artifact Viewer)、侧边栏根容器与大型代码块独立布局边界，避免打字流式输出触发跨栏重排（严禁对全局 .bg-sidebar 加 contain: layout，否则会锁死顶栏 [data-testid="title-menu-bar"] 的层叠上下文导致下拉菜单被主界面遮挡） */
 [role="navigation"].bg-sidebar,
 [data-testid="settings-sidebar"],
 aside,
@@ -42,8 +17,8 @@ aside,
   overscroll-behavior: contain;
 }
 
-/* 2. 将原版四个灰点 (2x2 grid) 的「正在运行」图标升级为 Claude 陶土暖橙动态旋转光环 + 中心呼吸核 */
-[data-testid="status-loading-spinner"] {
+/* 2. 将「正在运行」四灰点升级为动态旋转光环 + 中心呼吸核（颜色自动跟随当前皮肤主色：Absolutely 陶土橙 / 莫兰迪石青 / 草墨森绿） */
+body:not([data-ag-preset="native"]) [data-testid="status-loading-spinner"] {
   position: relative !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -51,166 +26,132 @@ aside,
   opacity: 1 !important;
 }
 
-[data-testid="status-loading-spinner"] > [data-agent-state-dot] {
+body:not([data-ag-preset="native"]) [data-testid="status-loading-spinner"] > [data-agent-state-dot] {
   display: none !important;
   animation: none !important;
 }
 
-[data-testid="status-loading-spinner"]::after {
+body:not([data-ag-preset="native"]) [data-testid="status-loading-spinner"]::after {
   content: "";
   box-sizing: border-box;
   width: 13px;
   height: 13px;
   border-radius: 9999px;
-  border: 1.75px solid rgba(217, 119, 87, 0.22);
-  border-top-color: #D97757;
-  border-right-color: #D97757;
+  border: 1.75px solid color-mix(in srgb, var(--primary, #D97757) 24%, transparent);
+  border-top-color: var(--primary, #D97757);
+  border-right-color: var(--primary, #D97757);
   will-change: transform;
   animation: ag-claude-spinner-rotate 0.78s linear infinite;
 }
 
-[data-testid="status-loading-spinner"]::before {
+body:not([data-ag-preset="native"]) [data-testid="status-loading-spinner"]::before {
   content: "";
   position: absolute;
   width: 3.5px;
   height: 3.5px;
   border-radius: 9999px;
-  background-color: #D97757;
-  opacity: 0.85;
+  background-color: var(--primary, #D97757);
+  opacity: 0.88;
 }
 
 @keyframes ag-claude-spinner-rotate {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
 }
 
-/* 3. 对话正文中的可点击文件胶囊 (.inline-pill)：解决默认无背景、无边框、与正文混在一起不明显的问题 */
-.inline-pill,
-[data-quotable-inline="true"].inline-pill {
-  font-family: var(--font-mono) !important;
-  font-size: 0.88em !important;
-  font-weight: 500 !important;
-  padding: 1.5px 6px !important;
-  margin: 0 1.5px !important;
-  border-radius: 5px !important;
-  background-color: #F3ECE1 !important;
-  border: 1px solid rgba(180, 83, 9, 0.32) !important;
-  color: #7C2D12 !important;
-  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04) !important;
-  text-decoration: none !important;
-}
-
-.inline-pill span,
-[data-quotable-inline="true"].inline-pill span {
-  font-family: var(--font-mono) !important;
-  color: inherit !important;
-}
-
-.inline-pill:hover,
-[data-quotable-inline="true"].inline-pill:hover {
-  background-color: #EAE0D0 !important;
-  border-color: rgba(180, 83, 9, 0.55) !important;
-  color: #431407 !important;
-}
-
-/* 3.1 按文件后缀赋予高辨识度专属色彩标签（.js/.mjs 琥珀金、.json 暖橙、.css 靛蓝、.ts 蔚蓝、.md 翠绿） */
-.inline-pill[data-uri$=".js"],
-.inline-pill[data-uri$=".mjs"],
-.inline-pill[data-uri$=".cjs"],
-.inline-pill[data-uri*=".js#"],
-.inline-pill[data-uri*=".mjs#"] {
+/* 3. 浅色模式下五色高辨识度代码文件胶囊（.js/.mjs 琥珀金、.json 暖橙、.css 靛蓝、.ts 蔚蓝、.md 翠绿；深色与 A 原版模式自动适配） */
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".js"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".mjs"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".cjs"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".js#"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".mjs#"] {
   background-color: #FEF3C7 !important;
-  border-color: rgba(217, 119, 6, 0.48) !important;
+  border: 1px solid rgba(217, 119, 6, 0.45) !important;
   color: #92400E !important;
 }
 
-.inline-pill[data-uri$=".js"]:hover,
-.inline-pill[data-uri$=".mjs"]:hover,
-.inline-pill[data-uri$=".cjs"]:hover,
-.inline-pill[data-uri*=".js#"]:hover,
-.inline-pill[data-uri*=".mjs#"]:hover {
-  background-color: #FDE68A !important;
-  border-color: rgba(180, 83, 9, 0.7) !important;
-  color: #78350F !important;
-}
-
-.inline-pill[data-uri$=".json"],
-.inline-pill[data-uri*=".json#"] {
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".json"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".json#"] {
   background-color: #FFEDD5 !important;
-  border-color: rgba(234, 88, 12, 0.42) !important;
+  border: 1px solid rgba(234, 88, 12, 0.4) !important;
   color: #9A3412 !important;
 }
 
-.inline-pill[data-uri$=".json"]:hover,
-.inline-pill[data-uri*=".json#"]:hover {
-  background-color: #FED7AA !important;
-  border-color: rgba(194, 65, 12, 0.65) !important;
-  color: #7C2D12 !important;
-}
-
-.inline-pill[data-uri$=".css"],
-.inline-pill[data-uri*=".css#"] {
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".css"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".css#"] {
   background-color: #E0E7FF !important;
-  border-color: rgba(79, 70, 229, 0.38) !important;
+  border: 1px solid rgba(79, 70, 229, 0.36) !important;
   color: #3730A3 !important;
 }
 
-.inline-pill[data-uri$=".css"]:hover,
-.inline-pill[data-uri*=".css#"]:hover {
-  background-color: #C7D2FE !important;
-  border-color: rgba(67, 56, 202, 0.6) !important;
-  color: #312E81 !important;
-}
-
-.inline-pill[data-uri$=".ts"],
-.inline-pill[data-uri$=".tsx"],
-.inline-pill[data-uri*=".ts#"],
-.inline-pill[data-uri*=".tsx#"] {
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".ts"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".tsx"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".ts#"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".tsx#"] {
   background-color: #E0F2FE !important;
-  border-color: rgba(2, 132, 199, 0.4) !important;
+  border: 1px solid rgba(2, 132, 199, 0.38) !important;
   color: #075985 !important;
 }
 
-.inline-pill[data-uri$=".md"],
-.inline-pill[data-uri*=".md#"] {
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri$=".md"],
+body:not(.dark):not([data-ag-preset="native"]) .inline-pill[data-uri*=".md#"] {
   background-color: #ECFDF5 !important;
-  border-color: rgba(5, 150, 105, 0.38) !important;
+  border: 1px solid rgba(5, 150, 105, 0.36) !important;
   color: #065F46 !important;
 }
 
-/* 4. 行内代码段 (:not(pre) > code) 强化对比度：温润羊皮纸底 + 清晰边框 + 深陶土红代码色 */
-[data-testid="planner-response-text"] :not(pre) > code,
-.select-text :not(pre) > code {
-  background-color: #F3ECE2 !important;
-  border: 1px solid rgba(116, 34, 26, 0.2) !important;
-  color: #882218 !important;
-  font-weight: 500 !important;
-  padding: 1.5px 5.5px !important;
-  border-radius: 4px !important;
-}
-
-/* 5. 正文重点字 (strong / b) 专属高亮配色 + 修复古典衬线数字 (57,793) 高低错位问题 */
+/* 4. 正文重点字 (strong / b) 随皮肤自适应高亮 + 等高现代数字 (lining-nums) */
 [data-testid="planner-response-text"],
 .select-text {
   font-variant-numeric: lining-nums !important;
 }
 
-[data-testid="planner-response-text"] strong,
-[data-testid="planner-response-text"] b,
-.select-text strong,
-.select-text b {
+/* 书卷暖白 / 莫兰迪浅色：朱砂暖砖红重点字 */
+body:not(.dark):not([data-ag-preset="native"]):not([data-ag-preset="meadow"]) [data-testid="planner-response-text"] strong,
+body:not(.dark):not([data-ag-preset="native"]):not([data-ag-preset="meadow"]) [data-testid="planner-response-text"] b,
+body:not(.dark):not([data-ag-preset="native"]):not([data-ag-preset="meadow"]) [data-testid="autoscroll-viewport"] .leading-relaxed strong,
+body:not(.dark):not([data-ag-preset="native"]):not([data-ag-preset="meadow"]) [data-testid="autoscroll-viewport"] .leading-relaxed b {
   color: #B43E18 !important;
   font-weight: 700 !important;
   font-variant-numeric: lining-nums !important;
 }
 
-/* 6. 右下角圆环上下文胶囊 (#ag-ctx-ring-pill) + 悬停环形仪表盘卡片 (#ag-ctx-popover-card) + 状态横幅 (#ag-compact-toast) */
+/* 草墨石砚 (meadow) 浅色：深松墨绿重点字，贴合草木石砚调性 */
+body:not(.dark)[data-ag-preset="meadow"] [data-testid="planner-response-text"] strong,
+body:not(.dark)[data-ag-preset="meadow"] [data-testid="planner-response-text"] b,
+body:not(.dark)[data-ag-preset="meadow"] [data-testid="autoscroll-viewport"] .leading-relaxed strong,
+body:not(.dark)[data-ag-preset="meadow"] [data-testid="autoscroll-viewport"] .leading-relaxed b {
+  color: #1F5E3B !important;
+  font-weight: 600 !important;
+  font-variant-numeric: lining-nums !important;
+}
+
+/* 暖纸深色 / 深海深色：琥珀暖金重点字 */
+body.dark:not([data-ag-preset="native"]):not([data-ag-preset="forest-night"]) [data-testid="planner-response-text"] strong,
+body.dark:not([data-ag-preset="native"]):not([data-ag-preset="forest-night"]) [data-testid="planner-response-text"] b,
+body.dark:not([data-ag-preset="native"]):not([data-ag-preset="forest-night"]) [data-testid="autoscroll-viewport"] .leading-relaxed strong,
+body.dark:not([data-ag-preset="native"]):not([data-ag-preset="forest-night"]) [data-testid="autoscroll-viewport"] .leading-relaxed b {
+  color: #F0944D !important;
+  font-weight: 700 !important;
+  font-variant-numeric: lining-nums !important;
+}
+
+/* 幽林深色 (forest-night)：清透嫩竹翠绿重点字 */
+body.dark[data-ag-preset="forest-night"] [data-testid="planner-response-text"] strong,
+body.dark[data-ag-preset="forest-night"] [data-testid="planner-response-text"] b,
+body.dark[data-ag-preset="forest-night"] [data-testid="autoscroll-viewport"] .leading-relaxed strong,
+body.dark[data-ag-preset="forest-night"] [data-testid="autoscroll-viewport"] .leading-relaxed b {
+  color: #74CF7B !important;
+  font-weight: 600 !important;
+  font-variant-numeric: lining-nums !important;
+}
+
+/* 5. 右下角 1:1 圆环上下文胶囊 (#ag-ctx-ring-pill) + 悬停环形仪表盘卡片 (#ag-ctx-popover-card) + 状态横幅 (#ag-compact-toast) */
 #ag-live-metrics-pill,
-#ag-live-metrics-tooltip {
+.ag-live-metrics-pill,
+[data-ag-metrics-pill],
+#ag-live-metrics-tooltip,
+.ag-live-metrics-tooltip {
   display: none !important;
 }
 
@@ -237,8 +178,8 @@ aside,
   transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
 }
 
-.dark #ag-ctx-ring-pill,
-[data-ag-preset="vintage-deep"] #ag-ctx-ring-pill {
+body.dark #ag-ctx-ring-pill,
+.dark #ag-ctx-ring-pill {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.1);
   color: #F4F4F5;
@@ -250,10 +191,10 @@ aside,
   border-color: rgba(38, 38, 42, 0.22);
 }
 
+body.dark #ag-ctx-ring-pill:hover,
+body.dark #ag-ctx-ring-pill[data-open="1"],
 .dark #ag-ctx-ring-pill:hover,
-.dark #ag-ctx-ring-pill[data-open="1"],
-[data-ag-preset="vintage-deep"] #ag-ctx-ring-pill:hover,
-[data-ag-preset="vintage-deep"] #ag-ctx-ring-pill[data-open="1"] {
+.dark #ag-ctx-ring-pill[data-open="1"] {
   background: rgba(255, 255, 255, 0.14);
   border-color: rgba(255, 255, 255, 0.2);
 }

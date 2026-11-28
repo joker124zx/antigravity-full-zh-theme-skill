@@ -1079,10 +1079,16 @@
       outTokens = parseInt(mOut[1].replace(/,/g, ''), 10) || 0;
       thinkTokens = parseInt(mOut[2].replace(/,/g, ''), 10) || 0;
       respTokens = parseInt(mOut[3].replace(/,/g, ''), 10) || 0;
+    } else {
+      const mOutMerged = tt.match(/本步输出量<\/span><span[^>]*>([\d,]+)\s*\(接口合并计入思考链\)/);
+      if (mOutMerged) {
+        outTokens = parseInt(mOutMerged[1].replace(/,/g, ''), 10) || 0;
+        respTokens = outTokens;
+      }
     }
 
     let tps = 0;
-    const mSpd = tt.match(/生成速度<\/span><span[^>]*>(?:流式\s*([\d.]+)\s*tok\/s\s*\|\s*)?端到端\s*([\d.]+)\s*tok\/s/);
+    const mSpd = tt.match(/生成速度<\/span><span[^>]*>(?:流式\s*([\d.]+)\s*tok\/s\s*\|\s*)?端到端(?:（[^）]*）)?\s*([\d.]+)\s*tok\/s/);
     if (mSpd) {
       tps = parseFloat(mSpd[1] || mSpd[2] || '0') || 0;
     }
@@ -1175,6 +1181,8 @@
     if (!card && document.body) {
       card = document.createElement('div');
       card.id = 'ag-ctx-popover-card';
+      card.setAttribute('data-ag-plugin-ui', '1');
+      card.setAttribute('data-ag-no-i18n', '1');
       document.body.appendChild(card);
 
       card.addEventListener('mouseenter', () => {
@@ -1337,6 +1345,8 @@
     if (!pill) {
       pill = document.createElement('div');
       pill.id = 'ag-ctx-ring-pill';
+      pill.setAttribute('data-ag-plugin-ui', '1');
+      pill.setAttribute('data-ag-no-i18n', '1');
       pill.addEventListener('mouseenter', () => showPopoverForPill(pill));
       pill.addEventListener('mouseleave', () => scheduleHidePopover());
       pill.addEventListener('click', (e) => {
