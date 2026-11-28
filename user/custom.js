@@ -1452,4 +1452,235 @@
       updateAutoCompactBadge(window.__ag_last_metrics || null);
     } catch (e) {}
   }, 600);
+
+  // ============================================================================
+  // 7. 「字体习惯」三档切换（默认锁定 ★ 原习惯字体）+ AreSet01 五套创意皮肤一键热切面板
+  // ============================================================================
+  const FONT_PREF_KEY = 'ag-user-font-pref';
+  const ARESET_SKIN_KEY = 'ag-areset-active-skin';
+
+  function getFontPref() {
+    try {
+      const v = localStorage.getItem(FONT_PREF_KEY);
+      if (v === 'classic' || v === 'serif' || v === 'skin') return v;
+    } catch (e) {}
+    return 'classic'; // 默认启用您习惯的原版经典字体
+  }
+
+  function applyFontPref(pref) {
+    const valid = pref === 'serif' || pref === 'skin' ? pref : 'classic';
+    try {
+      localStorage.setItem(FONT_PREF_KEY, valid);
+    } catch (e) {}
+    if (document.documentElement) {
+      document.documentElement.setAttribute('data-ag-font-pref', valid);
+    }
+    syncAppearanceExtraRowsState();
+  }
+
+  function getActiveAresetSkin() {
+    try {
+      return localStorage.getItem(ARESET_SKIN_KEY) || 'none';
+    } catch (e) {
+      return 'none';
+    }
+  }
+
+  function cleanupAresetSkinDom() {
+    const st = document.getElementById('ag-areset-skin-style');
+    if (st) st.remove();
+    const dpr = document.getElementById('px-dpr-grid');
+    if (dpr) dpr.remove();
+    document.querySelectorAll('[id^="px-lens-"], #px-glass-panel-pill, #px-glass-panel-card').forEach((el) => el.remove());
+  }
+
+  function selectAresetSkin(skin, fromChuanbanClick = false) {
+    const targetSkin = skin || 'none';
+    try {
+      localStorage.setItem(ARESET_SKIN_KEY, targetSkin);
+    } catch (e) {}
+
+    if (targetSkin === 'none') {
+      cleanupAresetSkinDom();
+      if (typeof window.__agApplyAresetSkin === 'function') {
+        try {
+          window.__agApplyAresetSkin('none');
+        } catch (e) {}
+      }
+      syncAppearanceExtraRowsState();
+      return;
+    }
+
+    // 启用 AreSet 创意皮肤前，先将船板切到 A 原版直通档，保留全套汉化同时避免双皮肤底色冲突
+    if (!fromChuanbanClick) {
+      const nativeBtn = document.querySelector('[data-ag-theme-toggle-group="1"] button:first-child');
+      if (nativeBtn && document.body?.getAttribute('data-ag-preset') !== 'native') {
+        try {
+          nativeBtn.click();
+        } catch (e) {}
+      }
+      // 若选的是 8-Bit 像素风且用户没手动改过字体，提示或自动支持像素字体；保持用户当前字体偏好选择
+    }
+
+    if (typeof window.__agApplyAresetSkin === 'function') {
+      try {
+        window.__agApplyAresetSkin(targetSkin);
+      } catch (e) {}
+    } else {
+      showCompactToast('⏳ 正在连接后台皮肤引擎，请稍候再试...', true);
+    }
+    syncAppearanceExtraRowsState();
+  }
+
+  window.__ag_on_areset_skin_applied = (skinName) => {
+    try {
+      localStorage.setItem(ARESET_SKIN_KEY, skinName || 'none');
+    } catch (e) {}
+    if (!skinName || skinName === 'none') {
+      cleanupAresetSkinDom();
+    }
+    syncAppearanceExtraRowsState();
+  };
+
+  function syncAppearanceExtraRowsState() {
+    const curFont = getFontPref();
+    const curSkin = getActiveAresetSkin();
+    document.querySelectorAll('[data-ag-font-pref-btn]').forEach((btn) => {
+      btn.setAttribute('data-active', btn.getAttribute('data-ag-font-pref-btn') === curFont ? '1' : '0');
+    });
+    document.querySelectorAll('[data-ag-areset-skin-btn]').forEach((btn) => {
+      btn.setAttribute('data-active', btn.getAttribute('data-ag-areset-skin-btn') === curSkin ? '1' : '0');
+    });
+  }
+
+  function mountAppearanceExtraRows() {
+    const langRows = document.querySelectorAll('[data-ag-lang-row="1"]');
+    if (!langRows.length) return;
+
+    for (let i = 0; i < langRows.length; i++) {
+      const langRow = langRows[i];
+      const card = langRow.parentElement;
+      if (!card) continue;
+
+      // 绑定上方船板 7 套皮肤按钮点击：点船板非原版皮肤时自动退出 AreSet 创意皮肤
+      const themeGroup = card.querySelector('[data-ag-theme-toggle-group="1"]');
+      if (themeGroup && !themeGroup.__agAresetBound) {
+        themeGroup.__agAresetBound = true;
+        themeGroup.addEventListener(
+          'click',
+          (e) => {
+            const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+            if (!btn) return;
+            const isFirstNativeBtn = btn === themeGroup.firstElementChild;
+            if (!isFirstNativeBtn && getActiveAresetSkin() !== 'none') {
+              selectAresetSkin('none', true);
+            }
+          },
+          true
+        );
+      }
+
+      // 1) 挂载「字体习惯」切换行
+      if (!card.querySelector('[data-ag-font-pref-row="1"]')) {
+        const fontRow = document.createElement('div');
+        fontRow.setAttribute('data-ag-font-pref-row', '1');
+        fontRow.setAttribute('data-ag-plugin-ui', '1');
+        fontRow.setAttribute('data-ag-no-i18n', '1');
+        fontRow.className = langRow.className || 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
+
+        const left = document.createElement('div');
+        left.className = 'flex-1 flex flex-col gap-0.5';
+        left.innerHTML = `<div class="flex items-center gap-1.5"><span>字体习惯</span></div><span class="text-xs text-muted-foreground">默认锁定您习惯的经典更纱/Georgia字体，亦可切换书卷衬线或皮肤自带像素字</span>`;
+
+        const right = document.createElement('div');
+        right.className = 'shrink-0';
+        const grp = document.createElement('div');
+        grp.className = 'ag-ext-pill-group';
+
+        const fontOpts = [
+          { id: 'classic', label: '★ 原习惯字体', tip: '使用升级前的更纱黑体 UI + Georgia / 等距更纱 Slab 正文（清脆零晕墨）' },
+          { id: 'serif', label: 'v6 书卷衬线', tip: '使用船板 v6.1.0 的 Google Sans Flex + Anthropic Serif 书卷排版' },
+          { id: 'skin', label: '跟随皮肤', tip: '释放草墨无衬线或 AreSet 皮肤自带的 Fusion Pixel 中文点阵像素字体' }
+        ];
+        for (const opt of fontOpts) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ag-ext-pill-btn';
+          b.setAttribute('data-ag-font-pref-btn', opt.id);
+          b.title = opt.tip;
+          b.textContent = opt.label;
+          b.addEventListener('click', () => applyFontPref(opt.id));
+          grp.appendChild(b);
+        }
+        right.appendChild(grp);
+        fontRow.appendChild(left);
+        fontRow.appendChild(right);
+        langRow.insertAdjacentElement('afterend', fontRow);
+      }
+
+      // 2) 挂载「创意换肤 (AreSet01)」五套皮肤切换行
+      if (!card.querySelector('[data-ag-areset-skin-row="1"]')) {
+        const anchor = card.querySelector('[data-ag-font-pref-row="1"]') || langRow;
+        const skinRow = document.createElement('div');
+        skinRow.setAttribute('data-ag-areset-skin-row', '1');
+        skinRow.setAttribute('data-ag-plugin-ui', '1');
+        skinRow.setAttribute('data-ag-no-i18n', '1');
+        skinRow.className = langRow.className || 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center flex-wrap';
+
+        const left = document.createElement('div');
+        left.className = 'flex-1 flex flex-col gap-0.5 min-w-[140px]';
+        left.innerHTML = `<div class="flex items-center gap-1.5"><span>创意换肤 (AreSet)</span></div><span class="text-xs text-muted-foreground">零改安装包一键切换 P5怪盗 / 抹茶手账 / 漫画手绘 / 8-Bit像素 / 液态玻璃</span>`;
+
+        const right = document.createElement('div');
+        right.className = 'shrink-0';
+        const grp = document.createElement('div');
+        grp.className = 'ag-ext-pill-group';
+
+        const skinOpts = [
+          { id: 'none', label: '关闭', tip: '使用上方船板 7 套书卷/莫兰迪/草木主题' },
+          { id: 'phantom', label: '🎭 P5怪盗', tip: 'Persona 5 潮酷怪盗红黑波普风' },
+          { id: 'matcha', label: '🍵 抹茶手账', tip: '治愈系日式抹茶和纸日记手账风' },
+          { id: 'doodle', label: '✒️ 漫画手绘', tip: '纯线稿漫画分镜框 + 落款红印手绘风' },
+          { id: 'pixel', label: '👾 8-Bit像素', tip: 'Sweetie-16 复古像素极客风（切换「跟随皮肤」字体可看点阵像素字）' },
+          { id: 'glass', label: '🔮 液态玻璃', tip: '极光流体壁纸 + 边缘透镜折射毛玻璃拟态风' }
+        ];
+        for (const opt of skinOpts) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'ag-ext-pill-btn';
+          b.setAttribute('data-ag-areset-skin-btn', opt.id);
+          b.title = opt.tip;
+          b.textContent = opt.label;
+          b.addEventListener('click', () => selectAresetSkin(opt.id, false));
+          grp.appendChild(b);
+        }
+        right.appendChild(grp);
+        skinRow.appendChild(left);
+        skinRow.appendChild(right);
+        anchor.insertAdjacentElement('afterend', skinRow);
+      }
+    }
+    syncAppearanceExtraRowsState();
+  }
+
+  // 初始化立即应用用户字体偏好（默认 ★ 原习惯经典字体）
+  applyFontPref(getFontPref());
+
+  if (window.__ag_appearance_ext_obs) {
+    try {
+      window.__ag_appearance_ext_obs.disconnect();
+    } catch (e) {}
+  }
+  window.__ag_appearance_ext_obs = new MutationObserver(() => {
+    if (document.querySelector('[data-ag-lang-row="1"]:not([data-ag-ext-checked="1"])')) {
+      document.querySelectorAll('[data-ag-lang-row="1"]').forEach((el) => el.setAttribute('data-ag-ext-checked', '1'));
+      mountAppearanceExtraRows();
+    } else if (document.querySelector('[data-ag-lang-row="1"]') && !document.querySelector('[data-ag-font-pref-row="1"]')) {
+      mountAppearanceExtraRows();
+    }
+  });
+  if (document.body) {
+    window.__ag_appearance_ext_obs.observe(document.body, { childList: true, subtree: true });
+    mountAppearanceExtraRows();
+  }
 })();

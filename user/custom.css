@@ -522,3 +522,98 @@ body.dark #ag-ctx-ring-pill[data-open="1"],
   opacity: 1;
   transform: translateX(-50%) translateY(0);
 }
+
+/* ============================================================================
+ * 6. 「★ 原习惯经典字体」模式 (html[data-ag-font-pref="classic"]，默认启用)
+ * 完整还原升级前最顺眼的：更纱黑体 UI SC 界面 + Georgia/等距更纱 Slab 正文 + 等距更纱输入框 + 零晕墨阴影
+ * ============================================================================ */
+html[data-ag-font-pref="classic"],
+html[data-ag-font-pref="classic"] body,
+html[data-ag-font-pref="classic"] body[data-agy-theme],
+html[data-ag-font-pref="classic"] body[data-agy-font],
+html[data-ag-font-pref="classic"] body[data-agy-font="google-sans"] {
+  --font-sans: 'Anthropic Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Sarasa UI SC', '更纱黑体 UI SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif !important;
+  --vscode-font-family: var(--font-sans) !important;
+  --default-font-family: var(--font-sans) !important;
+  --font-family: var(--font-sans) !important;
+  --sdk-font-family: var(--font-sans) !important;
+  --ag-ink-shadow-xs: none !important;
+  --ag-ink-shadow-sm: none !important;
+  --ag-ink-shadow-md: none !important;
+  --ag-ink-shadow-prose: none !important;
+  --ag-ink-shadow-prose-bold: none !important;
+  --ag-ui-w-row: 400 !important;
+  --ag-ui-w-mid: 400 !important;
+  --ag-ui-w-ctrl: 500 !important;
+  font-family: var(--font-sans) !important;
+  text-shadow: none !important;
+}
+
+html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .select-text,
+html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .prose,
+html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .markdown,
+html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .select-text :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, strong, em, span, div) {
+  font-family: Georgia, 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', 'Microsoft YaHei', sans-serif !important;
+  text-shadow: none !important;
+  letter-spacing: normal !important;
+}
+
+html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .select-text :is(code, pre, pre *, kbd, samp, .font-mono, .inline-pill, .inline-pill *) {
+  font-family: 'Anthropic Mono', 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', Consolas, monospace !important;
+}
+
+html[data-ag-font-pref="classic"] div[contenteditable="true"],
+html[data-ag-font-pref="classic"] textarea,
+html[data-ag-font-pref="classic"] div[contenteditable="true"] :is(p, span, div) {
+  font-family: 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', 'Anthropic Mono', ui-monospace, monospace !important;
+}
+
+/* ============================================================================
+ * 7. 系统设置 → 外观界面：「字体习惯」与「AreSet 创意换肤」胶囊按钮组样式
+ * ============================================================================ */
+.ag-ext-pill-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 2.5px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--foreground, #1f1e1d) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--foreground, #1f1e1d) 10%, transparent);
+}
+
+.ag-ext-pill-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground, #6b665e);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 4.5px 9px;
+  border-radius: 6.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.ag-ext-pill-btn:hover {
+  color: var(--foreground, #1f1e1d);
+  background: color-mix(in srgb, var(--foreground, #1f1e1d) 6%, transparent);
+}
+
+.ag-ext-pill-btn[data-active="1"] {
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1f1e1d);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--foreground, #1f1e1d) 14%, transparent);
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.08);
+}
+
+body.dark .ag-ext-pill-btn[data-active="1"],
+.dark .ag-ext-pill-btn[data-active="1"] {
+  background: rgba(255, 255, 255, 0.14);
+  color: #FAFAFA;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+

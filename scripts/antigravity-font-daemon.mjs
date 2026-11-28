@@ -432,16 +432,219 @@ async function syncSidecarIframes() {
   }
 }
 
+// ============================================================================
+// 5. AreSet01 Creative Skins (phantom / matcha / doodle / pixel / glass) CDP Bridge
+// ============================================================================
+const ARESET_ROOT = path.join(HOME, '.gemini', 'antigravity', 'areset-themes');
+const ARESET_STATE_FILE = path.join(THEME_PATCH_ROOT, 'user', 'areset-skin.json');
+const VALID_ARESET_SKINS = new Set(['phantom', 'matcha', 'doodle', 'pixel', 'glass']);
+const aresetCssCache = new Map();
+const attachedAresetPages = new Map();
+
+function readSavedAresetSkin() {
+  try {
+    if (fs.existsSync(ARESET_STATE_FILE)) {
+      const obj = JSON.parse(fs.readFileSync(ARESET_STATE_FILE, 'utf8'));
+      if (obj && VALID_ARESET_SKINS.has(obj.skin)) return obj.skin;
+    }
+  } catch {}
+  return 'none';
+}
+
+function writeSavedAresetSkin(skin) {
+  try {
+    const clean = VALID_ARESET_SKINS.has(skin) ? skin : 'none';
+    fs.writeFileSync(ARESET_STATE_FILE, JSON.stringify({ skin: clean, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+  } catch {}
+}
+
+function unwrapPxThemeLayer(css) {
+  let out = css.replace(/@layer\s+px-theme\s*,[^;]+;/g, '');
+  let idx = 0;
+  while ((idx = out.indexOf('@layer px-theme', idx)) !== -1) {
+    const braceStart = out.indexOf('{', idx);
+    if (braceStart === -1) break;
+    let depth = 1;
+    let pos = braceStart + 1;
+    while (pos < out.length && depth > 0) {
+      if (out[pos] === '{') depth++;
+      else if (out[pos] === '}') depth--;
+      pos++;
+    }
+    if (depth === 0) {
+      out = out.slice(0, idx) + out.slice(braceStart + 1, pos - 1) + out.slice(pos);
+    } else {
+      break;
+    }
+  }
+  return out;
+}
+
+function buildAresetSkinBundle(skin) {
+  if (!VALID_ARESET_SKINS.has(skin)) return '';
+  const dir = path.join(ARESET_ROOT, `${skin}-theme`);
+  const cssFile = path.join(dir, `${skin}.css`);
+  if (!fs.existsSync(cssFile)) return '';
+
+  const st = fs.statSync(cssFile);
+  const sig = `${skin}:${st.mtimeMs}:${st.size}`;
+  if (aresetCssCache.has(sig)) return aresetCssCache.get(sig);
+
+  let fontCss = '';
+  const fontDefs = [
+    { file: 'fusion-pixel-12px-proportional-sc.woff2', family: 'Fusion Pixel 12px Proportional SC' },
+    { file: 'fusion-pixel-12px-monospaced-sc.woff2', family: 'Fusion Pixel 12px Monospaced SC' }
+  ];
+  for (const f of fontDefs) {
+    const fp = path.join(dir, 'fonts', f.file);
+    if (fs.existsSync(fp)) {
+      const b64 = fs.readFileSync(fp).toString('base64');
+      fontCss += `@font-face{font-family:'${f.family}';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/woff2;base64,${b64}) format('woff2');}\n`;
+    }
+  }
+
+  const rawCss = fs.readFileSync(cssFile, 'utf8');
+  const fullCss = fontCss + unwrapPxThemeLayer(rawCss);
+  aresetCssCache.set(sig, fullCss);
+  return fullCss;
+}
+
+function buildApplyAresetExpression(skin) {
+  if (!VALID_ARESET_SKINS.has(skin)) {
+    return `(() => {
+      document.getElementById('ag-areset-skin-style')?.remove();
+      document.getElementById('px-dpr-grid')?.remove();
+      document.querySelectorAll('[id^="px-lens-"], #px-glass-panel-pill, #px-glass-panel-card').forEach(e => e.remove());
+      if (window.__ag_on_areset_skin_applied) window.__ag_on_areset_skin_applied('none');
+      return 'removed';
+    })()`;
+  }
+  const css = buildAresetSkinBundle(skin);
+  return `(() => {
+    const dpr = window.devicePixelRatio || 1;
+    let dprEl = document.getElementById('px-dpr-grid');
+    if (!dprEl) {
+      dprEl = document.createElement('style');
+      dprEl.id = 'px-dpr-grid';
+      (document.head || document.documentElement).appendChild(dprEl);
+    }
+    dprEl.textContent = ':root,:host,body{--px-unit:' + (12 / dpr).toFixed(4) + 'px !important;--px-cells:' + Math.max(1, Math.round(dpr)) + ' !important;--px-dev:' + (1 / dpr).toFixed(4) + 'px !important}';
+
+    let st = document.getElementById('ag-areset-skin-style');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = 'ag-areset-skin-style';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    st.textContent = ${JSON.stringify(css)};
+    st.setAttribute('data-skin', ${JSON.stringify(skin)});
+    if (window.__ag_on_areset_skin_applied) window.__ag_on_areset_skin_applied(${JSON.stringify(skin)});
+    return 'applied:' + ${JSON.stringify(skin)};
+  })()`;
+}
+
+let isSyncingAresetPages = false;
+let lastBroadcastSkin = readSavedAresetSkin();
+
+async function syncAresetPageBridges() {
+  if (isSyncingAresetPages || !fs.existsSync(ARESET_ROOT)) return;
+  const portInfo = getPortFileInfo();
+  if (!portInfo) {
+    for (const [, entry] of attachedAresetPages) {
+      try { entry.ws.close(); } catch {}
+    }
+    attachedAresetPages.clear();
+    return;
+  }
+  isSyncingAresetPages = true;
+  try {
+    const res = await fetch(`http://127.0.0.1:${portInfo.port}/json/list`, { signal: AbortSignal.timeout(1200) }).catch(() => null);
+    if (!res || !res.ok) return;
+    const targets = await res.json().catch(() => []);
+    const diskSkin = readSavedAresetSkin();
+    const skinExternallyChanged = diskSkin !== lastBroadcastSkin;
+    lastBroadcastSkin = diskSkin;
+
+    const livePageIds = new Set();
+    for (const t of targets) {
+      if (t.type !== 'page' || !t.webSocketDebuggerUrl) continue;
+      const url = String(t.url || '');
+      if (!url.includes('127.0.0.1') && !url.includes('localhost')) continue;
+      livePageIds.add(t.id);
+
+      if (attachedAresetPages.has(t.id)) {
+        if (skinExternallyChanged) {
+          const entry = attachedAresetPages.get(t.id);
+          if (entry && entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(JSON.stringify({ id: ++entry.seq, method: 'Runtime.evaluate', params: { expression: buildApplyAresetExpression(diskSkin) } }));
+          }
+        }
+        continue;
+      }
+
+      try {
+        const ws = new WebSocket(t.webSocketDebuggerUrl);
+        const entry = { ws, seq: 10 };
+        ws.addEventListener('open', () => {
+          ws.send(JSON.stringify({ id: 1, method: 'Runtime.enable' }));
+          ws.send(JSON.stringify({ id: 2, method: 'Page.enable' }));
+          ws.send(JSON.stringify({ id: 3, method: 'Runtime.addBinding', params: { name: '__agApplyAresetSkin' } }));
+          const initSkin = readSavedAresetSkin();
+          if (VALID_ARESET_SKINS.has(initSkin)) {
+            ws.send(JSON.stringify({ id: 4, method: 'Runtime.evaluate', params: { expression: buildApplyAresetExpression(initSkin) } }));
+          }
+        });
+        ws.addEventListener('message', (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data));
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agApplyAresetSkin') {
+              const reqSkin = String(msg.params.payload || 'none').trim().toLowerCase();
+              writeSavedAresetSkin(reqSkin);
+              lastBroadcastSkin = VALID_ARESET_SKINS.has(reqSkin) ? reqSkin : 'none';
+              const expr = buildApplyAresetExpression(lastBroadcastSkin);
+              for (const [, peer] of attachedAresetPages) {
+                if (peer.ws.readyState === WebSocket.OPEN) {
+                  peer.ws.send(JSON.stringify({ id: ++peer.seq, method: 'Runtime.evaluate', params: { expression: expr } }));
+                }
+              }
+            } else if (msg.method === 'Page.domContentEventFired') {
+              const curSkin = readSavedAresetSkin();
+              if (VALID_ARESET_SKINS.has(curSkin)) {
+                ws.send(JSON.stringify({ id: ++entry.seq, method: 'Runtime.evaluate', params: { expression: buildApplyAresetExpression(curSkin) } }));
+              }
+            }
+          } catch {}
+        });
+        const cleanup = () => attachedAresetPages.delete(t.id);
+        ws.addEventListener('close', cleanup);
+        ws.addEventListener('error', cleanup);
+        attachedAresetPages.set(t.id, entry);
+      } catch {}
+    }
+
+    for (const [id, entry] of attachedAresetPages) {
+      if (!livePageIds.has(id)) {
+        try { entry.ws.close(); } catch {}
+        attachedAresetPages.delete(id);
+      }
+    }
+  } finally {
+    isSyncingAresetPages = false;
+  }
+}
+
 // Start all self-healing guards with zero idle CPU overhead
 ensureProxyShortcuts();
 ensureArgvAndLocalSkills(true);
 ensureProxiedAntigravityProcess();
 syncSidecarIframes();
+syncAresetPageBridges();
 
 setInterval(ensureProxyShortcuts, 60000).unref();
 setInterval(ensureProxiedAntigravityProcess, 6000).unref();
 setInterval(() => ensureArgvAndLocalSkills(false), 120000).unref();
 setInterval(syncSidecarIframes, 4000).unref();
+setInterval(syncAresetPageBridges, 3000).unref();
 
 // Launch core CDP theme & i18n daemon (portable across any Windows user directory)
 const coreDaemonUrl = pathToFileURL(path.join(THEME_PATCH_ROOT, 'core', 'daemon.mjs')).href;
