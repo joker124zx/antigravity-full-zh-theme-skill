@@ -2629,6 +2629,10 @@ async function runInstall() {
       }
     }
 
+    for (const extraSub of ['scripts', 'themes']) {
+      const es = path.join(__dirname, extraSub);
+      if (fs.existsSync(es)) copyDirRecursive(es, path.join(targetDir, extraSub));
+    }
     for (const docFile of ['install.mjs', 'SKILL.md', 'README.md', 'CHANGELOG.md']) {
       const s = path.join(__dirname, docFile);
       const d = path.join(targetDir, docFile);

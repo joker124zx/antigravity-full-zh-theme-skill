@@ -435,7 +435,9 @@ async function syncSidecarIframes() {
 // ============================================================================
 // 5. AreSet01 Creative Skins (phantom / matcha / doodle / pixel / glass) CDP Bridge
 // ============================================================================
-const ARESET_ROOT = path.join(HOME, '.gemini', 'antigravity', 'areset-themes');
+const BUNDLED_ARESET_ROOT = path.join(THEME_PATCH_ROOT, 'themes', 'areset');
+const LEGACY_ARESET_ROOT = path.join(HOME, '.gemini', 'antigravity', 'areset-themes');
+const ARESET_ROOT = fs.existsSync(BUNDLED_ARESET_ROOT) ? BUNDLED_ARESET_ROOT : LEGACY_ARESET_ROOT;
 const ARESET_STATE_FILE = path.join(THEME_PATCH_ROOT, 'user', 'areset-skin.json');
 const VALID_ARESET_SKINS = new Set(['phantom', 'matcha', 'doodle', 'pixel', 'glass']);
 const aresetCssCache = new Map();
@@ -496,7 +498,9 @@ function buildAresetSkinBundle(skin) {
     { file: 'fusion-pixel-12px-monospaced-sc.woff2', family: 'Fusion Pixel 12px Monospaced SC' }
   ];
   for (const f of fontDefs) {
-    const fp = path.join(dir, 'fonts', f.file);
+    const fp1 = path.join(dir, 'fonts', f.file);
+    const fp2 = path.join(ARESET_ROOT, 'fonts', f.file);
+    const fp = fs.existsSync(fp1) ? fp1 : fp2;
     if (fs.existsSync(fp)) {
       const b64 = fs.readFileSync(fp).toString('base64');
       fontCss += `@font-face{font-family:'${f.family}';font-style:normal;font-weight:400;font-display:swap;src:url(data:font/woff2;base64,${b64}) format('woff2');}\n`;
