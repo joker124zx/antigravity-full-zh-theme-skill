@@ -58,7 +58,8 @@ function getArg(flag, fallback = null) {
 }
 
 const SAFE_MODE = hasFlag('--safe-mode');
-const RUN_ONCE = hasFlag('--once');
+const FORCE_CLEANUP = hasFlag('--cleanup-only');
+const RUN_ONCE = hasFlag('--once') || FORCE_CLEANUP;
 const KEEP_ALIVE_ONLY = hasFlag('--keep-alive') || hasFlag('--if-not-running');
 const CLI_CHANNEL = getArg('--channel', null);
 
@@ -488,7 +489,7 @@ function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}) {
 // ============================================================================
 // 2. 动态构建注入载荷（支持 core/ + user/ 实时合并与热更新签名）
 // ============================================================================
-const BASE_VERSION = '20261128-v6.1.0';
+const BASE_VERSION = '20261130-v6.1.3';
 let cachedBundleSig = '';
 let cachedInjectScript = '';
 let cachedIframeInjectScript = '';
@@ -498,6 +499,7 @@ const UPDATE_CACHE_FILE = path.join(CACHE_DIR, 'update-check.json');
 const UPDATE_LOCK_FILE = path.join(CACHE_DIR, 'upgrade.lock');
 const UPDATE_LAST_RESULT_FILE = path.join(CACHE_DIR, 'last-upgrade-result.json');
 const UPDATE_UPGRADE_LOG_FILE = path.join(CACHE_DIR, 'last-upgrade.log');
+const UPDATE_LOOPBACK_TEST_FILE = path.join(CACHE_DIR, 'loopback-update-test.json');
 
 function readActiveUpgradeLock() {
   try {
@@ -553,9 +555,80 @@ let updateCheckState = {
   releaseUrl: UPDATE_OFFICIAL_GH_LATEST_URL
 };
 
-function isAllowedOfficialUpdateUrl(urlStr) {
+function isDaemonLoopbackHttpUrl(urlStr) {
   try {
     const u = new URL(String(urlStr || '').trim());
+    return (
+      u.protocol === 'http:' &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function withDaemonManifestCacheBust(urlStr) {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    if (u.protocol !== 'https:') return urlStr;
+    u.searchParams.set('_cb', String(Math.floor(Date.now() / 60000)));
+    return u.toString();
+  } catch {
+    return urlStr;
+  }
+}
+
+function readActiveDaemonLoopbackUpdateConfig() {
+  const validateOrigin = (raw) => {
+    const s = String(raw || '').trim().replace(/\/+$/, '');
+    const m = s.match(/^http:\/\/127\.0\.0\.1:(\d{4,5})$/);
+    if (!m) return null;
+    const port = Number(m[1]);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+    return `http://127.0.0.1:${port}`;
+  };
+  const envOrigin = validateOrigin(process.env.AG_LOOPBACK_UPDATE_ORIGIN);
+  if (envOrigin) {
+    return {
+      origin: envOrigin,
+      r2Url: `${envOrigin}/r2/latest.json`,
+      ghUrl: `${envOrigin}/gh/latest.json`,
+      ghLatestUrl: `${envOrigin}/gh/releases/latest`
+    };
+  }
+  try {
+    if (!fs.existsSync(UPDATE_LOOPBACK_TEST_FILE)) return null;
+    const parsed = JSON.parse(fs.readFileSync(UPDATE_LOOPBACK_TEST_FILE, 'utf8'));
+    const fileOrigin = validateOrigin(parsed?.origin);
+    if (!fileOrigin) return null;
+    const now = Date.now();
+    const exp = Number(parsed?.expiresAt || 0);
+    if (!Number.isFinite(exp) || exp <= now || exp - now > 3600 * 1000) return null;
+    const srvPid = Number(parsed?.serverPid || 0);
+    if (srvPid > 0) {
+      try {
+        process.kill(srvPid, 0);
+      } catch (e) {
+        if (!e || e.code !== 'EPERM') return null;
+      }
+    }
+    return {
+      origin: fileOrigin,
+      r2Url: `${fileOrigin}/r2/latest.json`,
+      ghUrl: `${fileOrigin}/gh/latest.json`,
+      ghLatestUrl: `${fileOrigin}/gh/releases/latest`
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedOfficialUpdateUrl(urlStr, { allowLoopbackOrigin = null } = {}) {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    if (allowLoopbackOrigin && u.origin === allowLoopbackOrigin && isDaemonLoopbackHttpUrl(u.href)) {
+      return true;
+    }
     if (u.protocol !== 'https:') return false;
     if (u.hostname === 'img.chuanban.cc' && u.pathname.startsWith('/themes/chuanban-antigravity/')) return true;
     if (
@@ -601,11 +674,57 @@ function compareUpdateSemverTuples(a, b) {
   return 0;
 }
 
+function parseUpdateFullSemver(verStr) {
+  const cleaned = String(verStr || '')
+    .trim()
+    .replace(/-(?:en|stable|insiders|disabled)(?:-.*)?$/i, '')
+    .replace(/\+[0-9A-Za-z.-]+$/, '');
+  const m = cleaned.match(/(?:^|v)(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/i);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ? m[4].split('.') : []
+  };
+}
+
+function compareUpdateFullSemver(aStr, bStr) {
+  const a = parseUpdateFullSemver(aStr);
+  const b = parseUpdateFullSemver(bStr);
+  if (!a || !b) return 0;
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  const preA = a.prerelease;
+  const preB = b.prerelease;
+  if (preA.length === 0 && preB.length === 0) return 0;
+  if (preA.length === 0) return 1;
+  if (preB.length === 0) return -1;
+  const len = Math.min(preA.length, preB.length);
+  for (let i = 0; i < len; i++) {
+    const sa = preA[i];
+    const sb = preB[i];
+    if (sa === sb) continue;
+    const numA = /^\d+$/.test(sa);
+    const numB = /^\d+$/.test(sb);
+    if (numA && numB) {
+      const diff = Number(sa) - Number(sb);
+      if (diff !== 0) return diff;
+    } else if (numA !== numB) {
+      return numA ? -1 : 1;
+    } else {
+      return sa > sb ? 1 : -1;
+    }
+  }
+  return preA.length - preB.length;
+}
+
 function isPatchUpdateNewer(currentVer, candidateVer) {
-  const cur = extractUpdateSemverTuple(currentVer);
-  const cand = extractUpdateSemverTuple(candidateVer);
+  const cur = parseUpdateFullSemver(currentVer);
+  const cand = parseUpdateFullSemver(candidateVer);
   if (!cur || !cand) return false;
-  return compareUpdateSemverTuples(cand, cur) > 0;
+  return compareUpdateFullSemver(candidateVer, currentVer) > 0;
 }
 
 function isPatchMinVersionSatisfied(currentVer, minVer) {
@@ -690,7 +809,7 @@ async function resolveHostAppVersionAsync({ force = false } = {}) {
 let lastObservedUpdateDiskSig = '';
 
 function computeUpdateDiskSig() {
-  return `${getFileMtimeSig(UPDATE_CACHE_FILE)}|${getFileMtimeSig(UPDATE_LAST_RESULT_FILE)}|${getFileMtimeSig(path.join(CORE_DIR, 'manifest.json'))}`;
+  return `${getFileMtimeSig(UPDATE_CACHE_FILE)}|${getFileMtimeSig(UPDATE_LAST_RESULT_FILE)}|${getFileMtimeSig(path.join(CORE_DIR, 'manifest.json'))}|${getFileMtimeSig(UPDATE_LOOPBACK_TEST_FILE)}`;
 }
 
 function readUpdateCacheFromDisk() {
@@ -757,6 +876,7 @@ function syncUpdateDiskStateIfChanged() {
   const curSig = computeUpdateDiskSig();
   if (curSig === lastObservedUpdateDiskSig) return false;
   readUpdateCacheFromDisk();
+  cachedBundleSig = '';
   if (activeConfig?.enabled && activeConfig?.modules?.updateCheck !== false && attachedTargets.size > 0) {
     broadcastUpdateStatusToTargets(getPublicUpdateStatus());
   }
@@ -768,8 +888,9 @@ function getInstalledCurrentVersion() {
   if (manifest && typeof manifest.version === 'string' && manifest.version.trim()) {
     return manifest.version.trim().replace(/^v/i, '');
   }
-  const m = String(BASE_VERSION || '').match(/(\d+\.\d+\.\d+)/);
-  return m ? m[1] : '6.1.0';
+  const cleaned = String(BASE_VERSION || '').replace(/-(?:en|stable|insiders|disabled)(?:-.*)?$/i, '');
+  const m = cleaned.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/);
+  return m ? m[1] : '6.1.3';
 }
 
 function formatCliPathArg(filePath) {
@@ -961,19 +1082,21 @@ function firstTruthyAsync(promises) {
   });
 }
 
-async function fetchUpdateTextAsync(urlStr, timeoutMs = 6000, signal = null, proxyInfo = null) {
-  if (!isAllowedOfficialUpdateUrl(urlStr) || signal?.aborted) return null;
+async function fetchUpdateTextAsync(urlStr, timeoutMs = 6000, signal = null, proxyInfo = null, allowLoopbackOrigin = null) {
+  if (!isAllowedOfficialUpdateUrl(urlStr, { allowLoopbackOrigin }) || signal?.aborted) return null;
+  const isLoopback = isDaemonLoopbackHttpUrl(urlStr);
   const resolvedProxy = proxyInfo || (await resolveDaemonUpdateProxyAsync());
   if (signal?.aborted) return null;
   const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
   const curlArgs = ['-fsSL', '--connect-timeout', '4', '--max-time', String(Math.ceil(timeoutMs / 1000)), '--max-filesize', '262144'];
-  if (resolvedProxy.proxyUrl) curlArgs.push('--proxy', resolvedProxy.proxyUrl);
+  if (isLoopback) curlArgs.push('--noproxy', '*');
+  else if (resolvedProxy.proxyUrl) curlArgs.push('--proxy', resolvedProxy.proxyUrl);
   curlArgs.push(urlStr);
   const cr = await execFileAsync(curlBin, curlArgs, timeoutMs + 1500, signal);
   if (cr.ok && cr.stdout.trim()) return cr.stdout;
   if (cr.aborted || signal?.aborted) return null;
   // curl 返回 22（远端 HTTP 4xx/5xx）或已配置系统/环境变量代理且非 ENOENT 时，不再回退无代理 fetch 死等超时
-  if (cr.code === 22 || (resolvedProxy.hasEffectiveProxy && cr.code !== 'ENOENT')) {
+  if (cr.code === 22 || (!isLoopback && resolvedProxy.hasEffectiveProxy && cr.code !== 'ENOENT')) {
     return null;
   }
   try {
@@ -987,8 +1110,10 @@ async function fetchUpdateTextAsync(urlStr, timeoutMs = 6000, signal = null, pro
   }
 }
 
-async function resolveGithubLatestTagAsync(timeoutMs = 6000, signal = null, proxyInfo = null) {
+async function resolveGithubLatestTagAsync(timeoutMs = 6000, signal = null, proxyInfo = null, redirectUrlOverride = null) {
   if (signal?.aborted) return null;
+  const targetUrl = redirectUrlOverride || UPDATE_OFFICIAL_GH_LATEST_URL;
+  const isLoopback = isDaemonLoopbackHttpUrl(targetUrl);
   const resolvedProxy = proxyInfo || (await resolveDaemonUpdateProxyAsync());
   if (signal?.aborted) return null;
   const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
@@ -999,21 +1124,22 @@ async function resolveGithubLatestTagAsync(timeoutMs = 6000, signal = null, prox
     '--max-time',
     String(Math.ceil(timeoutMs / 1000))
   ];
-  if (resolvedProxy.proxyUrl) curlArgs.push('--proxy', resolvedProxy.proxyUrl);
-  curlArgs.push(UPDATE_OFFICIAL_GH_LATEST_URL);
+  if (isLoopback) curlArgs.push('--noproxy', '*');
+  else if (resolvedProxy.proxyUrl) curlArgs.push('--proxy', resolvedProxy.proxyUrl);
+  curlArgs.push(targetUrl);
   const cr = await execFileAsync(curlBin, curlArgs, timeoutMs + 1500, signal);
   if (cr.aborted || signal?.aborted) return null;
   let headerTarget = cr.ok ? cr.stdout : '';
-  let match = String(headerTarget).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+)/i);
-  if (!match && (!resolvedProxy.hasEffectiveProxy || cr.code === 'ENOENT')) {
+  let match = String(headerTarget).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/i);
+  if (!match && (isLoopback || !resolvedProxy.hasEffectiveProxy || cr.code === 'ENOENT')) {
     try {
-      const res = await fetch(UPDATE_OFFICIAL_GH_LATEST_URL, {
+      const res = await fetch(targetUrl, {
         method: 'GET',
         redirect: 'manual',
         signal: combineAbortSignals(timeoutMs, signal)
       });
       headerTarget = res.headers?.get?.('location') || res.url || '';
-      match = String(headerTarget).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+)/i);
+      match = String(headerTarget).match(/\/releases\/tag\/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/i);
     } catch {}
   }
   if (!match) return null;
@@ -1021,10 +1147,29 @@ async function resolveGithubLatestTagAsync(timeoutMs = 6000, signal = null, prox
   return {
     source: 'github-releases-redirect',
     latestVersion: cleanVer,
+    releasedAtMs: 0,
     changelog: [],
     bundleBytes: null,
     releaseUrl: `${UPDATE_REPO_URL}/releases/tag/v${cleanVer}`
   };
+}
+
+function pickBestDaemonUpdateCandidate(candidates) {
+  let best = null;
+  for (const item of candidates) {
+    if (!item || !item.latestVersion) continue;
+    if (!best) {
+      best = item;
+      continue;
+    }
+    const cmp = compareUpdateFullSemver(item.latestVersion, best.latestVersion);
+    if (cmp > 0) {
+      best = item;
+    } else if (cmp === 0 && (item.releasedAtMs || 0) > (best.releasedAtMs || 0)) {
+      best = item;
+    }
+  }
+  return best;
 }
 
 async function checkForPatchUpdateAsync({ force = false } = {}) {
@@ -1050,10 +1195,15 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
     broadcastUpdateStatusToTargets(getPublicUpdateStatus());
   }
   const ac = new AbortController();
+  let graceTimer = null;
   try {
+    const loopbackCfg = readActiveDaemonLoopbackUpdateConfig();
+    const allowLoopbackOrigin = loopbackCfg?.origin || null;
+    const currentVersion = getInstalledCurrentVersion();
     const proxyInfo = await resolveDaemonUpdateProxyAsync();
     const fetchManifestCandidate = async (candidate) => {
-      const txt = await fetchUpdateTextAsync(candidate.url, 6000, ac.signal, proxyInfo);
+      const targetUrl = withDaemonManifestCacheBust(candidate.url);
+      const txt = await fetchUpdateTextAsync(targetUrl, 6000, ac.signal, proxyInfo, allowLoopbackOrigin);
       if (!txt) return null;
       try {
         const parsed = JSON.parse(txt.replace(/^\uFEFF/, ''));
@@ -1072,6 +1222,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
           return {
             source: candidate.id,
             latestVersion: cleanVer,
+            releasedAtMs: Date.parse(parsed.releasedAt || '') || 0,
             minAntigravityVersion:
               typeof parsed.minAntigravityVersion === 'string' && parsed.minAntigravityVersion.trim()
                 ? parsed.minAntigravityVersion.trim()
@@ -1089,16 +1240,41 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
       return null;
     };
 
-    const r2Promise = fetchManifestCandidate({ id: 'cloudflare-r2', url: UPDATE_OFFICIAL_R2_URL });
-    const ghManifestPromise = fetchManifestCandidate({ id: 'github-release', url: UPDATE_OFFICIAL_GH_URL });
-    const ghRedirectPromise = resolveGithubLatestTagAsync(6000, ac.signal, proxyInfo).catch(() => null);
+    const r2Url = loopbackCfg ? loopbackCfg.r2Url : UPDATE_OFFICIAL_R2_URL;
+    const ghUrl = loopbackCfg ? loopbackCfg.ghUrl : UPDATE_OFFICIAL_GH_URL;
     const hostVersionPromise = resolveHostAppVersionAsync().catch(() => null);
 
-    let resolved = await firstTruthyAsync([r2Promise, ghManifestPromise]);
-    if (resolved) {
-      ac.abort();
-    } else {
-      resolved = await ghRedirectPromise;
+    const collected = [];
+    const mirrorPromises = [
+      { id: 'cloudflare-r2', url: r2Url },
+      { id: 'github-release', url: ghUrl }
+    ].map((cand) =>
+      fetchManifestCandidate(cand).then((res) => {
+        if (res) {
+          collected.push(res);
+          if (!graceTimer && isPatchUpdateNewer(currentVersion, res.latestVersion)) {
+            graceTimer = setTimeout(() => ac.abort(), 800);
+            if (typeof graceTimer.unref === 'function') graceTimer.unref();
+          }
+        }
+        return res;
+      })
+    );
+
+    await Promise.allSettled(mirrorPromises);
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+
+    let resolved = pickBestDaemonUpdateCandidate(collected);
+    if (!resolved) {
+      resolved = await resolveGithubLatestTagAsync(
+        6000,
+        null,
+        proxyInfo,
+        loopbackCfg?.ghLatestUrl || null
+      ).catch(() => null);
     }
 
     if (!resolved) {
@@ -1107,7 +1283,6 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
     }
 
     const hostAppVersion = await hostVersionPromise;
-    const currentVersion = getInstalledCurrentVersion();
     const checkedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     const prevDismissed = updateCheckState.dismissedVersion || null;
     const minAntigravityVersion = resolved.minAntigravityVersion || null;
@@ -1139,6 +1314,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
     lastUpdateErrorAt = 0;
     return true;
   } finally {
+    if (graceTimer) clearTimeout(graceTimer);
     ac.abort();
     updateCheckInFlight = false;
     broadcastUpdateStatusToTargets(getPublicUpdateStatus());
@@ -1326,6 +1502,8 @@ function triggerInPlaceHotUpgradeAsync() {
       lastUpgradeError = '';
       readUpdateCacheFromDisk();
     } else {
+      // 升级失败已完整收敛后仅保留 1.5s 防连击消抖，避免用户排障重试点击按钮无响应
+      lastUpgradeTriggerAt = Math.min(lastUpgradeTriggerAt, Date.now() - UPDATE_UPGRADE_COOLDOWN_MS + 1500);
       const detail = errMsg || readUpgradeLogTailSummary(UPDATE_UPGRADE_LOG_FILE) || `Exit code ${code}`;
       lastUpgradeError = String(detail).slice(0, 140);
     }
@@ -1446,6 +1624,8 @@ let activeConfig = {
     metrics: true,
     tokenAnalytics: true,
     composerWaxSeal: true,
+    perfShield: true,
+    perfShieldContain: false,
     contextMenu: true,
     updateCheck: true,
     deadlockHealer: true,
@@ -2462,6 +2642,616 @@ function readHostThemeMode() {
   return cachedHostThemeMode;
 }
 
+// ============================================================================
+// 2.5 Blink CSS 选择器分桶编译器（消除右端裸 :is() 退化入 universal_rules_ 全局桶 + 静态裁剪异构 OS 分支）
+// ============================================================================
+function splitCssTopLevel(str, sepChar) {
+  const out = [];
+  let cur = '';
+  let p = 0;
+  let b = 0;
+  let q = '';
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (q) {
+      cur += c;
+      if (c === '\\' && i + 1 < str.length) cur += str[++i];
+      else if (c === q) q = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      cur += c;
+      continue;
+    }
+    if (c === '(') p++;
+    else if (c === ')') p = Math.max(0, p - 1);
+    else if (c === '[') b++;
+    else if (c === ']') b = Math.max(0, b - 1);
+    if (c === sepChar && p === 0 && b === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function consumeCssEscapedIdent(sel, startIdx, allowSlash = false) {
+  let i = startIdx;
+  const n = sel.length;
+  while (i < n) {
+    const ch = sel[i];
+    if (ch === '\\') {
+      i++;
+      if (i < n && /[0-9a-fA-F]/.test(sel[i])) {
+        let hexCount = 0;
+        while (i < n && hexCount < 6 && /[0-9a-fA-F]/.test(sel[i])) {
+          i++;
+          hexCount++;
+        }
+        if (i < n && /\s/.test(sel[i])) i++;
+      } else if (i < n) {
+        i++;
+      }
+      continue;
+    }
+    const code = sel.charCodeAt(i);
+    if (
+      code >= 128 ||
+      /[a-zA-Z0-9_-]/.test(ch) ||
+      (allowSlash && ch === '/')
+    ) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function maxSpecificityOfSelectorList(listText) {
+  const subs = splitCssTopLevel(listText, ',');
+  let maxS = [0, 0, 0];
+  for (const sub of subs) {
+    const sp = calcCssSpecificity(sub);
+    if (
+      sp[0] > maxS[0] ||
+      (sp[0] === maxS[0] && sp[1] > maxS[1]) ||
+      (sp[0] === maxS[0] && sp[1] === maxS[1] && sp[2] > maxS[2])
+    ) {
+      maxS = sp;
+    }
+  }
+  return maxS;
+}
+
+function calcCssSpecificity(sel) {
+  let a = 0;
+  let b = 0;
+  let c = 0;
+  let i = 0;
+  const n = sel.length;
+  while (i < n) {
+    const ch = sel[i];
+    if (/\s|>|\+|~|\*/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '#') {
+      a++;
+      i = consumeCssEscapedIdent(sel, i + 1, false);
+      continue;
+    }
+    if (ch === '.') {
+      b++;
+      i = consumeCssEscapedIdent(sel, i + 1, true);
+      continue;
+    }
+    if (ch === '[') {
+      b++;
+      i++;
+      let q = '';
+      while (i < n) {
+        if (q) {
+          if (sel[i] === '\\') i += 2;
+          else {
+            if (sel[i] === q) q = '';
+            i++;
+          }
+          continue;
+        }
+        if (sel[i] === '"' || sel[i] === "'") {
+          q = sel[i];
+          i++;
+          continue;
+        }
+        if (sel[i] === ']') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === ':' && sel[i + 1] === ':') {
+      c++;
+      i += 2;
+      let peName = '';
+      while (i < n && /[a-zA-Z0-9_-]/.test(sel[i])) peName += sel[i++];
+      if (sel[i] === '(') {
+        let depth = 1;
+        i++;
+        let inner = '';
+        let q = '';
+        while (i < n && depth > 0) {
+          const cc = sel[i];
+          if (q) {
+            inner += cc;
+            if (cc === '\\' && i + 1 < n) inner += sel[++i];
+            else if (cc === q) q = '';
+            i++;
+            continue;
+          }
+          if (cc === '"' || cc === "'") {
+            q = cc;
+            inner += cc;
+            i++;
+            continue;
+          }
+          if (cc === '(') depth++;
+          else if (cc === ')') {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+          inner += cc;
+          i++;
+        }
+        if (peName.toLowerCase() === 'slotted') {
+          const sp = calcCssSpecificity(inner);
+          a += sp[0];
+          b += sp[1];
+          c += sp[2];
+        }
+      }
+      continue;
+    }
+    if (ch === ':') {
+      i++;
+      let name = '';
+      while (i < n && /[a-zA-Z0-9_-]/.test(sel[i])) name += sel[i++];
+      const lname = name.toLowerCase();
+      if (sel[i] === '(') {
+        let depth = 1;
+        i++;
+        let inner = '';
+        let q = '';
+        while (i < n && depth > 0) {
+          const cc = sel[i];
+          if (q) {
+            inner += cc;
+            if (cc === '\\' && i + 1 < n) inner += sel[++i];
+            else if (cc === q) q = '';
+            i++;
+            continue;
+          }
+          if (cc === '"' || cc === "'") {
+            q = cc;
+            inner += cc;
+            i++;
+            continue;
+          }
+          if (cc === '(') depth++;
+          else if (cc === ')') {
+            depth--;
+            if (depth === 0) {
+              i++;
+              break;
+            }
+          }
+          inner += cc;
+          i++;
+        }
+        if (lname === 'where') {
+          // 0 specificity
+        } else if (lname === 'is' || lname === 'not' || lname === 'has') {
+          const maxS = maxSpecificityOfSelectorList(inner);
+          a += maxS[0];
+          b += maxS[1];
+          c += maxS[2];
+        } else if (lname === 'nth-child' || lname === 'nth-last-child') {
+          b++;
+          const ofMatch = inner.match(/^[\s\S]*?\bof\s+([\s\S]+)$/i);
+          if (ofMatch && ofMatch[1]) {
+            const maxS = maxSpecificityOfSelectorList(ofMatch[1]);
+            a += maxS[0];
+            b += maxS[1];
+            c += maxS[2];
+          }
+        } else {
+          b++;
+        }
+      } else if (
+        lname === 'before' ||
+        lname === 'after' ||
+        lname === 'first-line' ||
+        lname === 'first-letter'
+      ) {
+        c++;
+      } else {
+        b++;
+      }
+      continue;
+    }
+    if (/[a-zA-Z]/.test(ch) || sel.charCodeAt(i) >= 128 || ch === '\\') {
+      c++;
+      i = consumeCssEscapedIdent(sel, i, false);
+      continue;
+    }
+    i++;
+  }
+  return [a, b, c];
+}
+
+function cmpCssSpecificity(s1, s2) {
+  return s1[0] - s2[0] || s1[1] - s2[1] || s1[2] - s2[2];
+}
+
+function splitRightmostCompound(sel) {
+  let lastBreak = -1;
+  let p = 0;
+  let b = 0;
+  let q = '';
+  for (let i = 0; i < sel.length; i++) {
+    const c = sel[i];
+    if (q) {
+      if (c === '\\') i++;
+      else if (c === q) q = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      continue;
+    }
+    if (c === '(') p++;
+    else if (c === ')') p = Math.max(0, p - 1);
+    else if (c === '[') b++;
+    else if (c === ']') b = Math.max(0, b - 1);
+    else if (p === 0 && b === 0 && (/\s/.test(c) || c === '>' || c === '+' || c === '~')) lastBreak = i;
+  }
+  if (lastBreak < 0) return { prefix: '', rightmost: sel.trim() };
+  return { prefix: sel.slice(0, lastBreak + 1), rightmost: sel.slice(lastBreak + 1).trim() };
+}
+
+function hasOuterBlinkBucketAnchor(rm) {
+  let stripped = '';
+  let p = 0;
+  let q = '';
+  for (let i = 0; i < rm.length; i++) {
+    const c = rm[i];
+    if (q) {
+      if (p === 0) stripped += c;
+      if (c === '\\' && i + 1 < rm.length) {
+        const nx = rm[++i];
+        if (p === 0) stripped += nx;
+      } else if (c === q) q = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      if (p === 0) stripped += c;
+      continue;
+    }
+    if (c === '(') {
+      p++;
+      continue;
+    }
+    if (c === ')') {
+      p = Math.max(0, p - 1);
+      continue;
+    }
+    if (p === 0) stripped += c;
+  }
+  const base = stripped.replace(/::?[a-zA-Z0-9_-]+/g, '').trim();
+  if (!base || base === '*') return false;
+  if (/#[a-zA-Z0-9_\\-]+/.test(base)) return true;
+  if (/\.[a-zA-Z0-9_\\/-]+/.test(base)) return true;
+  if (/^[a-zA-Z][a-zA-Z0-9-]*/.test(base)) return true;
+  const attrs = base.match(/\[[^\]]+\]/g) || [];
+  if (attrs.some((attr) => !/^\[class\*=/.test(attr))) return true;
+  return false;
+}
+
+function hasTopLevelCssCombinator(sel) {
+  const s = sel.trim();
+  let p = 0;
+  let b = 0;
+  let q = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === '\\') i++;
+      else if (c === q) q = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      continue;
+    }
+    if (c === '(') p++;
+    else if (c === ')') p = Math.max(0, p - 1);
+    else if (c === '[') b++;
+    else if (c === ']') b = Math.max(0, b - 1);
+    else if (p === 0 && b === 0 && (/\s/.test(c) || c === '>' || c === '+' || c === '~')) return true;
+  }
+  return false;
+}
+
+function makeCssSpecificityPad(da, db, dc) {
+  if (da === 0 && db === 0 && dc === 0) return '';
+  const tagPad = dc > 0 ? Array(dc).fill('ag-s').join(' ') : '';
+  const attrPad = '#__ag_s'.repeat(da) + '.__ag_s'.repeat(db);
+  return `:is(*, ${tagPad + attrPad})`;
+}
+
+function unwrapRightmostIsSelector(sel) {
+  const { prefix, rightmost } = splitRightmostCompound(sel);
+  if (hasOuterBlinkBucketAnchor(rightmost)) return [sel];
+  if (!rightmost.startsWith(':is(')) return [sel];
+  let depth = 0;
+  let q = '';
+  let closeIdx = -1;
+  for (let i = 3; i < rightmost.length; i++) {
+    const c = rightmost[i];
+    if (q) {
+      if (c === '\\') i++;
+      else if (c === q) q = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')') {
+      depth--;
+      if (depth === 0) {
+        closeIdx = i;
+        break;
+      }
+    }
+  }
+  if (closeIdx < 0) return [sel];
+  const inner = rightmost.slice(4, closeIdx);
+  const suffix = rightmost.slice(closeIdx + 1);
+  const branches = splitCssTopLevel(inner, ',');
+  const origInnerSpec = calcCssSpecificity(`:is(${inner})`);
+  const fullOrigSpec = calcCssSpecificity(sel);
+  const trimmedPrefix = prefix.trim();
+  const prefixSplitMatch = trimmedPrefix ? prefix.match(/^([\s\S]*?)(\s*[>+~]\s*|\s+)$/) : null;
+
+  const expanded = [];
+  const leftoverMixed = [];
+  for (const br of branches) {
+    // 1) 防 P :is(A B) -> P A B 组合器语义不等价；防伪元素分支后跟垫片语法非法
+    if (
+      (trimmedPrefix && hasTopLevelCssCombinator(br)) ||
+      /::|(?:^|:)(?:before|after|first-line|first-letter)\b/i.test(br)
+    ) {
+      leftoverMixed.push(br);
+      continue;
+    }
+    // 2) 优先直接垫权（保留原前缀）
+    const directBase = `${prefix}${br}${suffix}`;
+    const directSpec = calcCssSpecificity(directBase);
+    const da1 = fullOrigSpec[0] - directSpec[0];
+    const db1 = fullOrigSpec[1] - directSpec[1];
+    const dc1 = fullOrigSpec[2] - directSpec[2];
+    if (da1 >= 0 && db1 >= 0 && dc1 >= 0) {
+      const candidate = `${prefix}${br}${makeCssSpecificityPad(da1, db1, dc1)}${suffix}`;
+      if (cmpCssSpecificity(calcCssSpecificity(candidate), fullOrigSpec) === 0) {
+        for (const sub of unwrapRightmostIsSelector(candidate)) expanded.push(sub);
+        continue;
+      }
+    }
+    // 3) 前缀 :where() 特异性借位法（解决 tag 分支在 .class/:id 混合 :is 中 c 列借位展开，100% 保持原总特异性与匹配语义）
+    if (prefixSplitMatch && prefixSplitMatch[1] && prefixSplitMatch[1].trim()) {
+      const borrowedPrefix = `:where(${prefixSplitMatch[1].trim()})${prefixSplitMatch[2]}`;
+      const borrowedBase = `${borrowedPrefix}${br}${suffix}`;
+      const borrowedSpec = calcCssSpecificity(borrowedBase);
+      const da2 = fullOrigSpec[0] - borrowedSpec[0];
+      const db2 = fullOrigSpec[1] - borrowedSpec[1];
+      const dc2 = fullOrigSpec[2] - borrowedSpec[2];
+      if (da2 >= 0 && db2 >= 0 && dc2 >= 0) {
+        const candidate = `${borrowedPrefix}${br}${makeCssSpecificityPad(da2, db2, dc2)}${suffix}`;
+        if (cmpCssSpecificity(calcCssSpecificity(candidate), fullOrigSpec) === 0) {
+          for (const sub of unwrapRightmostIsSelector(candidate)) expanded.push(sub);
+          continue;
+        }
+      }
+    }
+    leftoverMixed.push(br);
+  }
+  if (leftoverMixed.length > 0) {
+    const tagPad = origInnerSpec[2] > 0 ? Array(origInnerSpec[2]).fill('ag-s').join(' ') : '';
+    const attrPad = '#__ag_s'.repeat(origInnerSpec[0]) + '.__ag_s'.repeat(origInnerSpec[1]);
+    const dummy = tagPad + attrPad;
+    const groupInner = dummy ? [...leftoverMixed, dummy].join(', ') : leftoverMixed.join(', ');
+    expanded.push(`${prefix}:is(${groupInner})${suffix}`);
+  }
+  return expanded;
+}
+
+function optimizeCssForBlinkBuckets(src, targetPlatform = process.platform) {
+  if (!src) return '';
+  const excludeOsList =
+    targetPlatform === 'win32'
+      ? ['darwin']
+      : targetPlatform === 'darwin'
+        ? ['win32']
+        : ['darwin', 'win32'];
+
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    if (/\s/.test(src[i])) {
+      out += src[i++];
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      if (end < 0) {
+        out += src.slice(i);
+        break;
+      }
+      out += src.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+    let p = 0;
+    let b = 0;
+    let q = '';
+    const start = i;
+    while (i < n) {
+      const ch = src[i];
+      if (q) {
+        if (ch === '\\') i += 2;
+        else {
+          if (ch === q) q = '';
+          i++;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        q = ch;
+        i++;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '*') {
+        const end = src.indexOf('*/', i + 2);
+        i = end < 0 ? n : end + 2;
+        continue;
+      }
+      if (ch === '(') p++;
+      else if (ch === ')') p = Math.max(0, p - 1);
+      else if (ch === '[') b++;
+      else if (ch === ']') b = Math.max(0, b - 1);
+      else if (p === 0 && b === 0 && (ch === '{' || ch === ';')) break;
+      i++;
+    }
+    const header = src.slice(start, i).trim();
+    if (i >= n) {
+      out += src.slice(start);
+      break;
+    }
+    if (src[i] === ';') {
+      out += src.slice(start, i + 1);
+      i++;
+      continue;
+    }
+    const bodyStart = i;
+    let cDepth = 0;
+    while (i < n) {
+      const ch = src[i];
+      if (q) {
+        if (ch === '\\') i += 2;
+        else {
+          if (ch === q) q = '';
+          i++;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        q = ch;
+        i++;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '*') {
+        const end = src.indexOf('*/', i + 2);
+        i = end < 0 ? n : end + 2;
+        continue;
+      }
+      if (ch === '{') cDepth++;
+      else if (ch === '}') {
+        cDepth--;
+        if (cDepth === 0) {
+          i++;
+          break;
+        }
+      }
+      i++;
+    }
+    const body = src.slice(bodyStart, i);
+    if (header.startsWith('@media') || header.startsWith('@supports')) {
+      const innerBody = body.slice(1, -1);
+      out += `${header} {${optimizeCssForBlinkBuckets(innerBody, targetPlatform)}}`;
+    } else if (header.startsWith('@') || header === ':root') {
+      out += `${header} ${body}`;
+    } else {
+      const cleanHeader = header.replace(/\/\*[\s\S]*?\*\//g, '');
+      const subs = splitCssTopLevel(cleanHeader, ',');
+      const isExclusivelyExcludedOs = (selectorBranch) => {
+        const t = selectorBranch.trim();
+        for (let k = 0; k < excludeOsList.length; k++) {
+          const tag = `html[data-ag-os="${excludeOsList[k]}"]`;
+          if (t.startsWith(tag)) return true;
+        }
+        if (t.startsWith(':is(')) {
+          let depth = 0;
+          let q = '';
+          let closeIdx = -1;
+          for (let x = 3; x < t.length; x++) {
+            const ch = t[x];
+            if (q) {
+              if (ch === '\\') x++;
+              else if (ch === q) q = '';
+              continue;
+            }
+            if (ch === '"' || ch === "'") {
+              q = ch;
+              continue;
+            }
+            if (ch === '(') depth++;
+            else if (ch === ')') {
+              depth--;
+              if (depth === 0) {
+                closeIdx = x;
+                break;
+              }
+            }
+          }
+          if (closeIdx > 4) {
+            const innerBranches = splitCssTopLevel(t.slice(4, closeIdx), ',');
+            if (
+              innerBranches.length > 0 &&
+              innerBranches.every((ib) =>
+                excludeOsList.some((osName) => ib.trim().startsWith(`html[data-ag-os="${osName}"]`))
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+      const osFiltered = subs.filter((sub) => !isExclusivelyExcludedOs(sub));
+      if (osFiltered.length === 0) continue;
+      const nextSubs = [];
+      for (const sub of osFiltered) {
+        for (const u of unwrapRightmostIsSelector(sub)) nextSubs.push(u);
+      }
+      out += `${nextSubs.join(',\n')} ${body}`;
+    }
+  }
+  return out;
+}
+
 function rebuildBundleIfNeeded(opts = {}) {
   const fromUiPersist = !!(opts && opts.fromUiPersist);
   const coreFiles = [
@@ -2480,15 +3270,17 @@ function rebuildBundleIfNeeded(opts = {}) {
 
   const hostThemeMode = readHostThemeMode();
   const editorsState = getExternalEditorsBundleState();
+  const updPreloadSig = !SAFE_MODE ? getUpdateStatusPreloadSig() : 'safe';
+  const preserveUpdateUiDuringCommit = Boolean(RUN_ONCE && !SAFE_MODE && readActiveUpgradeLock().active);
   const sig =
     [...coreFiles, ...userFiles].map(getFileMtimeSig).join('|') +
-    `|hostTheme:${hostThemeMode || ''}|safe:${SAFE_MODE}|cli:${CLI_CHANNEL || ''}|editors:${editorsState.sig}`;
+    `|hostTheme:${hostThemeMode || ''}|safe:${SAFE_MODE}|cleanup:${FORCE_CLEANUP ? 1 : 0}|cli:${CLI_CHANNEL || ''}|editors:${editorsState.sig}|upd:${updPreloadSig}|keepUpd:${preserveUpdateUiDuringCommit ? 1 : 0}`;
   if (sig === cachedBundleSig && cachedInjectScript) {
     return false;
   }
 
   const userCfg = SAFE_MODE ? {} : readJsonSafe(path.join(USER_DIR, 'config.json'), {});
-  const enabled = SAFE_MODE ? true : userCfg.enabled !== false;
+  const enabled = FORCE_CLEANUP ? false : SAFE_MODE ? true : userCfg.enabled !== false;
   const channel = CLI_CHANNEL || userCfg.channel || 'auto';
   const preset = SAFE_MODE && activeConfig ? activeConfig.preset : normalizeLightPresetValue(userCfg.preset);
   const darkPreset =
@@ -2532,6 +3324,8 @@ function rebuildBundleIfNeeded(opts = {}) {
       metrics: true,
       tokenAnalytics: true,
       composerWaxSeal: true,
+      perfShield: true,
+      perfShieldContain: false,
       contextMenu: true,
       updateCheck: true,
       deadlockHealer: true,
@@ -2730,8 +3524,17 @@ function rebuildBundleIfNeeded(opts = {}) {
   const RE_STRIP_TA_JS = /\/\* __AG_TOKEN_ANALYTICS_JS_START__ \*\/[\s\S]*?\/\* __AG_TOKEN_ANALYTICS_JS_END__ \*\//g;
   const RE_STRIP_CM_CSS = /\/\* __AG_CONTEXT_MENU_CSS_START__ \*\/[\s\S]*?\/\* __AG_CONTEXT_MENU_CSS_END__ \*\//g;
   const RE_STRIP_CM_JS = /\/\* __AG_CONTEXT_MENU_JS_START__ \*\/[\s\S]*?\/\* __AG_CONTEXT_MENU_JS_END__ \*\//g;
+  const RE_STRIP_PERF_SHIELD_CSS = /\/\* __AG_PERF_SHIELD_CSS_START__ \*\/[\s\S]*?\/\* __AG_PERF_SHIELD_CSS_END__ \*\//g;
+  const RE_STRIP_PERF_SHIELD_CONTAIN_CSS =
+    /\/\* __AG_PERF_SHIELD_CONTAIN_START__ \*\/[\s\S]*?\/\* __AG_PERF_SHIELD_CONTAIN_END__ \*\//g;
 
-  let pageCss = modules.tokenAnalytics ? baseCss : baseCss.replace(RE_STRIP_TA_CSS, '');
+  let cssPrePerf = modules.perfShield === false ? baseCss.replace(RE_STRIP_PERF_SHIELD_CSS, '') : baseCss;
+  if (modules.perfShield === false || modules.perfShieldContain !== true) {
+    cssPrePerf = cssPrePerf.replace(RE_STRIP_PERF_SHIELD_CONTAIN_CSS, '');
+  }
+  const optimizedBaseCss = optimizeCssForBlinkBuckets(cssPrePerf, process.platform);
+
+  let pageCss = modules.tokenAnalytics ? optimizedBaseCss : optimizedBaseCss.replace(RE_STRIP_TA_CSS, '');
   let pageRuntime = modules.tokenAnalytics
     ? runtimeTemplate
     : runtimeTemplate.replace(RE_STRIP_TA_JS, '  cleanupTokenAnalyticsDom();');
@@ -2756,6 +3559,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     i18nOverrideKeys,
     modules,
     installedEditors,
+    preserveUpdateUiDuringCommit,
     updateStatus: modules.updateCheck !== false && !SAFE_MODE ? getPublicUpdateStatus() : null,
     selectors: activeConfig.selectors,
     config: {
@@ -2776,7 +3580,7 @@ function rebuildBundleIfNeeded(opts = {}) {
   cachedInjectScript = pageRuntime.replace('})(__AG_BOOT_PAYLOAD__);', () => `})(${JSON.stringify(bootPayload)});`);
 
   // Swarm 等跨进程子 iframe 永不承载设置弹窗或顶层右键菜单，固定裁剪对应 CSS+JS 载荷并保持同一 version 哈希
-  const iframeCss = baseCss.replace(RE_STRIP_TA_CSS, '').replace(RE_STRIP_CM_CSS, '');
+  const iframeCss = optimizedBaseCss.replace(RE_STRIP_TA_CSS, '').replace(RE_STRIP_CM_CSS, '');
   const iframeRuntime = runtimeTemplate.replace(RE_STRIP_TA_JS, '').replace(RE_STRIP_CM_JS, '');
   const iframeModules = Object.assign({}, modules, { tokenAnalytics: false, contextMenu: false, updateCheck: false });
   const iframePayload = Object.assign({}, bootPayload, {
@@ -8691,7 +9495,7 @@ function attachTarget(target, endpoint) {
             } else if (act === 'dismiss') {
               lastUpgradeError = '';
               const rawVer = String(req?.version || '').trim().replace(/^v/i, '');
-              if (/^\d+\.\d+\.\d+$/.test(rawVer)) {
+              if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(rawVer)) {
                 if (!updateCheckState.loaded) readUpdateCacheFromDisk();
                 const statusBefore = getPublicUpdateStatus();
                 const nextCache = {

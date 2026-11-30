@@ -4,6 +4,44 @@
 
 ---
 
+## [v6.1.3] - 2026-11-30
+
+> **适用版本**：Antigravity `2.36.0+` / `2.35.x` / `2.34.0+`（macOS `2.36.0` & Insiders × Windows 11 `2.36.0+` × Linux）
+
+### Fixed & Hardened
+- **根治系统设置「对话管理 → 展开明细」偶发误跳至「Token 统计」的跨层级状态机抢占与 `2.36.0` Base UI 弹窗驻留缺陷（`core/runtime.js` / `core/theme.css`）**：
+  - **确立 DOM 单一事实源（Single Source of Truth）**：移除 `syncSettingsModal()` 末尾用闭包变量 `tabActive` 反向覆写 `modal[data-ag-token-tab-active="1"]` 的危险路径，仅允许显式导航动作（`setTokenTabActive(modal, true)` 或消费单次 `pendingOpenTokenTab`）开启面板；当 DOM 未挂载激活属性时自动回收悬空 `tabActive`，彻底阻断脏标志在后续任意局部重渲染中劫持设置页；
+  - **将原生设置右侧滚动容器 `[data-ag-native-settings-scroll="1"]` 纳入 `MODAL_FAST_SKIP_SEL` O(1) 快筛**：在非紧急挂载期直接跳过设置正文内部的局部节点增删（如「对话管理 → 自定义项 → 展开 N 项明细」树展开、表单折叠等），消除无意义的 `syncSettingsModal()` 重入；
+  - **修复 Antigravity `2.36.0` Base UI 弹窗 `data-closed` / `data-ending-style` / `inert` 驻留态漏判与全开关冷样式表休眠**：`findActiveSettingsModal()`、`syncSettingsAppearanceUpdateDot()` 与 `SETTINGS_SURFACE_SEL` 对齐 Base UI `Kcb()` 关闭态断言（排除 `[data-closed]` / `[data-ending-style]` / `[inert]` / `[hidden]`），`backdropObs` 与全局 `settingsSurfaceAttrObs` 同步监听关闭属性（含 `modules.tokenAnalytics: false` 纯外观模式），弹窗关闭时立即剥离残留 `[data-ag-token-tab-active]` 并回收 `#ag-ui-widgets-settings` 冷样式表，同时为后台隐藏窗口（`document.hidden`）补齐 `16ms` 定时器降级同步；
+  - **解耦全屏抽屉模式（`modalFullScreen`）与 `< 640px` 窄屏（`mobileLayout`）挂载生命周期**：允许在侧栏抽屉尚未展开时独立挂载 `#ag-token-analytics-panel` 并在侧栏挂载后补采基准导航项，点击抽屉内「Token 统计」或从「Token 统计」切回原 Redux 选中页（如 `Conversations -> Token 统计 -> Conversations`）时均自动精准收起 `.surface-opaque.absolute.bg-sidebar` 侧滑抽屉与黑底遮罩；当窗口处于窄屏栈式视图时自动清理悬空 `tabActive` 与 `pendingOpenTokenTab`；
+  - **消除陈旧 DOM 闭包引用、搜索过滤空基准盲区与无入口盲等窗口**：动态查询实时 `[data-testid="settings-sidebar"]` 与当前活动 `.settings-modal-container`（排除侧栏「展开全部」折叠按钮误退页；点击任意原生导航项无论 DOM 属性是否存在均强制归零 `tabActive`），修复搜索过滤态下 `__ag_ta_prev_active_nav === ''` 无法感知原生 Tab 切换的盲区，并在 `window.__ag_open_token_analytics_tab()` 中前置校验 `[data-testid="settings-button"]` 可达性（超时窗口由 `3500ms` 收紧至 `1200ms`）。
+
+---
+
+## [v6.1.2] - 2026-11-29
+
+> **适用版本**：Antigravity `2.36.0+` / `2.35.x` / `2.34.0+`（macOS `2.36.0` & Insiders × Windows 11 `2.36.0+` × Linux）
+
+### Optimized & Fixed
+- **双端（macOS × Windows）渲染管线减税重构：Blink 哈希分桶等价解包、跨平台死分支裁剪与六样式表冷热分片（`core/daemon.mjs` / `core/theme.css` / `core/runtime.js` / `install.mjs`）**：
+  - **Blink 哈希桶特异性恒等解包与平台专属裁剪**：新增 `optimizeCssForBlinkBuckets()` 构建期优化器（含前缀 `:where()` 特异性借位、`:is(*, ag-s#__ag_s.__ag_s)` 精确补位、展开后特异性恒等硬断言与组合器/伪元素守卫），将末尾无外层锚点的 `:is(...)` 安全展开至 `tag_rules_` / `class_rules_` / `attr_rules_` 哈希桶，并在 `darwin` / `win32` 自动剔除对侧 OS 专属分支；清理 `theme.css` 中 `:is(*, ...)` 通配写法（1.6 万节点会话下砍掉约 `38%~41%` 补丁样式重算税）；
+  - **修复 7 处 `html[data-ag-os="..."] :is(html[...])` 失效嵌套选择器与 `applyThemeVars` 变量覆盖**：修复 Windows 下 `meadow`（草墨石砚）/ `forest-night`（幽林深色）正文粗体 `600` 视觉字重规则与 macOS `forest-night` 微润光变量因 `html html` 死选择器未生效的缺陷，并移除 `[data-markdown-root] *` 全子树通配遍历；
+  - **六样式表生命周期冷热分片与回滚无残留清理**：将样式拆分为 `#ag-font-faces`、`#ag-custom-fonts`（浅色核心，`native` 模式首帧直接禁用防闪烁）、`#ag-custom-fonts-dark`（浅色态 `disabled = true`，暗色态微任务同步激活）、`#ag-ui-widgets`（热路径胶囊）、`#ag-ui-widgets-settings`（外观与 Token 统计 275 条冷规则，仅在 `[role="dialog"]` / `.settings-modal-container` 打开期激活）与 `#ag-ui-widgets-ctxmenu`（仅右键菜单打开期激活），并在 `install.mjs rollback` 前自动执行 `--cleanup-only` 清除新增样式标签；
+  - **零强制回流指标胶囊观测与路由/焦点优化**：`syncMetricsResizeObserver` 统一使用 border-box 口径缓存（`borderBoxSize[0].inlineSize` ↔ `offsetWidth`）与胶囊文本宽度缓存（随语言/预设/`themeVars` 切换自动失效），消除同步强制回流；`scheduleRouteCheck` 同帧同步更新 `data-ag-page-type`，`focusin` 采用 `WeakRef` + 会话/Tab 复合键短路过滤。
+- **新增 `modules.perfShield` 原版渲染瓶颈轻量护盾（默认开启，支持 `user/config.json` 关闭；实验性 `contain` 独立为默认关闭的 `modules.perfShieldContain: false`）**：隔离 `status-loading-spinner`（`contain: layout style`，不裁切光晕）并在隐藏窗口（`document.hidden`）暂停无限动画；在 `@media (prefers-reduced-motion: no-preference)` 下仅将右侧分支副栏 `aux-pane-split` 与 `margin-right` 的 `500ms` 逐帧宽度重排收敛为 `var(--ag-aux-slide-duration, 200ms)`（严格保留左侧栏 `margin-left` `500ms` 同步开合、不加菜单常驻 `will-change` 以保护 Windows ClearType 亚像素锐度、不摘除 `meadow` 纸纹防闪断），滑动期通过纯 JS 标志冻结胶囊搬移并在过渡结束后单帧补齐。
+
+---
+
+## [v6.1.1] - 2026-11-29
+
+> **适用版本**：Antigravity `2.36.0+` / `2.35.x` / `2.34.0+`（macOS `2.36.0` & Insiders × Windows 11 `2.36.0+` × Linux）
+
+### Fixed & Hardened
+- **根治热升级发行包时间戳漂移（#55）、CDN 旧缓存抢答与全量包自动回退（`install.mjs` / `core/daemon.mjs`）**：`buildManifest()` 改为内容无变更不改写磁盘 `mtime`，双平台 `packAndVerifyZip()` 统一归一化归档时间戳（`2026-01-01T00:00:00Z`，macOS/Linux `-X` 剥离扩展属性，Windows `.NET 4.8` `ZipArchiveMode::Create` 先设 `LastWriteTime` 再写流）并新增 `dist/latest.json` 落盘自检门禁，确保 `README.md`/`assets/` 更新重打时 `core-update` SHA-256 100% 比特级恒定；拉取 `latest.json` 追加分钟级防缓存参数并将 `firstTruthyAsync` 升级为双源 SemVer 2.0 最高版本择优仲裁（严格尊重 `--mirror`）；当增量包 `coreUpdateBundle` 校验失败时自动降级尝试 `fullBundle`。
+- **支持 SemVer 2.0 预发布版本号（`-rc.N`）严格隔离、热升级状态机防闪跳与回滚首帧报错加固（`install.mjs` / `core/daemon.mjs` / `core/runtime.js` / `core/theme.css`）**：全链路版本比较器支持 `6.1.1-rc.1 < 6.1.1-rc.2 < 6.1.1-rc.10 < 6.1.1`，测试候选包显式携带 `-rc.N` 后缀并在外观面板渲染琥珀色 `RC 测试版` 胶囊徽标，正式发版后自动激活 UI 热升级；阶段 B 实机窗口验活收紧为精确正则边界 `-v<ver>-(stable|insiders)-<hash>[-disabled]`；阶段 A `--once` 提交期锁定保持「正在热升级…」防假闪「已是最新」；全平台 `rollback` 补传 `--skip-service-restart`（先写 `last-upgrade-result.json` 后恢复守护）并将更新预载签名纳入 Bundle 缓存签名，确保失败回滚首帧即时呈现具体红字原因。
+
+---
+
 ## [v6.1.0] - 2026-11-28
 
 > **适用版本**：Antigravity `2.36.0+` / `2.35.x` / `2.34.0+`（macOS `2.36.0` `CL=1031268331` & Insiders `CL=1031464033` × Windows 11 `2.36.0+` × Linux）

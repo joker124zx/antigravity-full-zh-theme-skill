@@ -20,5 +20,6 @@
     "customCss": true,
     "customJs": true
   },
-  "themeVars": {}
+  "themeVars": {},
+  "updateCheck": false
 }
