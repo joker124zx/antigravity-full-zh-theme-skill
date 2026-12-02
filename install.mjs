@@ -297,6 +297,8 @@ function resolveDefaultTargetDir() {
 // ============================================================================
 // 1. 生成与校验 core/manifest.json 及 dist/ 发行包
 // ============================================================================
+const BUNDLED_OFFICIAL_PLUGINS = ['chuanban-antigravity-themes', 'chuanban-token-analytics'];
+
 function buildManifest(baseDir = __dirname) {
   const coreDir = path.join(baseDir, 'core');
   const files = ['daemon.mjs', 'runtime.js', 'theme.css', 'i18n.json'];
@@ -312,7 +314,7 @@ function buildManifest(baseDir = __dirname) {
       bytes: stat.size
     };
   }
-  const targetVersion = '6.1.3';
+  const targetVersion = '6.2.2';
   const daemonSrc = fs.readFileSync(path.join(coreDir, 'daemon.mjs'), 'utf8');
   const escapedTargetVer = targetVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (!new RegExp(`-v${escapedTargetVer}(?:-en)?['"]`).test(daemonSrc)) {
@@ -324,6 +326,7 @@ function buildManifest(baseDir = __dirname) {
     minNodeVersion: '22.0.0',
     minAntigravityVersion: '2.34.0',
     fullMetricsNodeVersion: '22.13.0',
+    bundledPlugins: BUNDLED_OFFICIAL_PLUGINS,
     distribution: {
       notionGuide: NOTION_GUIDE_URL,
       googleDriveFullBundle: GOOGLE_DRIVE_URL,
@@ -554,10 +557,10 @@ function buildDistZip(baseDir = __dirname, { updateBundleOnly = false } = {}) {
   const distDir = path.join(baseDir, 'dist');
   fs.mkdirSync(distDir, { recursive: true });
 
-  const fullInclude = ['LICENSE', 'SKILL.md', 'README.md', 'CHANGELOG.md', 'install.mjs', '.gitattributes', '.gitignore', 'core', 'user', 'assets'].filter((item) =>
+  const fullInclude = ['LICENSE', 'SKILL.md', 'README.md', 'CHANGELOG.md', 'install.mjs', '.gitattributes', '.gitignore', 'core', 'plugins', 'user', 'assets'].filter((item) =>
     fs.existsSync(path.join(baseDir, item))
   );
-  const slimInclude = ['LICENSE', 'SKILL.md', 'install.mjs', 'core', 'user'].filter((item) =>
+  const slimInclude = ['LICENSE', 'SKILL.md', 'install.mjs', 'core', 'plugins', 'user'].filter((item) =>
     fs.existsSync(path.join(baseDir, item))
   );
 
@@ -673,17 +676,121 @@ function verifyCoreIntegrity(baseDir = __dirname) {
 function buildWin32LnkSpecsPs() {
   return [
     `$lnkSpecs = if ($env:AG_WIN32_LNK_DIRS) {`,
-    `  @($env:AG_WIN32_LNK_DIRS -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { @{ dir = $_; recurse = $true; depth = 2 } })`,
+    `  @($env:AG_WIN32_LNK_DIRS -split ';' | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { @{ dir = $_; recurse = $true; depth = 3 } })`,
     `} else {`,
     `  @(`,
     `    @{ dir = [Environment]::GetFolderPath('Desktop'); recurse = $false; depth = 0 },`,
     `    @{ dir = [Environment]::GetFolderPath('CommonDesktopDirectory'); recurse = $false; depth = 0 },`,
-    `    @{ dir = (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'); recurse = $true; depth = 2 },`,
-    `    @{ dir = (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'); recurse = $true; depth = 2 },`,
+    `    @{ dir = [Environment]::GetFolderPath('Startup'); recurse = $false; depth = 0 },`,
+    `    @{ dir = [Environment]::GetFolderPath('CommonStartup'); recurse = $false; depth = 0 },`,
+    `    @{ dir = (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'); recurse = $true; depth = 3 },`,
+    `    @{ dir = (Join-Path $env:ProgramData 'Microsoft\\Windows\\Start Menu\\Programs'); recurse = $true; depth = 3 },`,
     `    @{ dir = (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar'); recurse = $false; depth = 0 }`,
     `  ) | Where-Object { $_.dir -and (Test-Path -LiteralPath $_.dir) }`,
     `}`,
     `$seenLnkDirs = @{}`
+  ];
+}
+
+function buildWin32ShellRegistryPatchPs() {
+  return [
+    `$regPatched = @(); $regAlready = @()`,
+    `$hkcuClasses = if ($env:AG_WIN32_SHELL_REG_HKCU) { $env:AG_WIN32_SHELL_REG_HKCU } else { 'HKCU:\\Software\\Classes' }`,
+    `$hklmClasses = if ($env:AG_WIN32_SHELL_REG_HKLM) { $env:AG_WIN32_SHELL_REG_HKLM } else { 'HKLM:\\Software\\Classes' }`,
+    `$shellContainers = @('Directory\\shell', 'Directory\\Background\\shell', '*\\shell', 'Drive\\shell')`,
+    `function Test-AgTargetLeaf([string]$cmdText) {`,
+    `  if (-not $cmdText) { return $null }`,
+    `  $m = [regex]::Match($cmdText.Trim(), '^(?:"([^"]+\\.exe)"|([^\\s"]+\\.exe))(?:\\s+(.*))?$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)`,
+    `  if (-not $m.Success) { return $null }`,
+    `  $exe = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }`,
+    `  $tail = if ($m.Groups[3].Success) { $m.Groups[3].Value.Trim() } else { '' }`,
+    `  $leaf = [IO.Path]::GetFileName($exe)`,
+    `  $ok = (($leaf -ieq 'Antigravity.exe' -and $allowStable) -or ($leaf -ieq 'Antigravity - Insiders.exe' -and $allowInsiders))`,
+    `  if (-not $ok) { return $null }`,
+    `  return @{ exe = $exe; tail = $tail; hasFlag = ($tail -match '(^|\\s)--remote-debugging-port(=|\\s|$)') }`,
+    `}`,
+    `function Patch-AgShellVerb([string]$relVerbPath) {`,
+    `  $hkcuVerb = Join-Path $hkcuClasses $relVerbPath`,
+    `  $hkcuCmd = Join-Path $hkcuVerb 'command'`,
+    `  $hklmVerb = Join-Path $hklmClasses $relVerbPath`,
+    `  $hklmCmd = Join-Path $hklmVerb 'command'`,
+    `  $srcCmdPath = if (Test-Path -LiteralPath $hkcuCmd) { $hkcuCmd } elseif (Test-Path -LiteralPath $hklmCmd) { $hklmCmd } else { $null }`,
+    `  if (-not $srcCmdPath) { return }`,
+    `  try {`,
+    `    $rawCmd = [string](Get-Item -LiteralPath $srcCmdPath -ErrorAction Stop).GetValue('')`,
+    `    $parsed = Test-AgTargetLeaf $rawCmd`,
+    `    if ($null -eq $parsed) { return }`,
+    `    if ($parsed.hasFlag) { $script:regAlready += $srcCmdPath; return }`,
+    `    $newCmd = if ($parsed.tail) { '"' + $parsed.exe + '" --remote-debugging-port=0 ' + $parsed.tail } else { '"' + $parsed.exe + '" --remote-debugging-port=0' }`,
+    `    $createdVerb = -not (Test-Path -LiteralPath $hkcuVerb)`,
+    `    $shadowedHklm = -not (Test-Path -LiteralPath $hkcuCmd)`,
+    `    if (-not (Test-Path -LiteralPath $hkcuCmd)) { [void](New-Item -Path $hkcuCmd -Force -ErrorAction Stop) }`,
+    `    if ($shadowedHklm -and (Test-Path -LiteralPath $hklmVerb)) {`,
+    `      $srcVerbItem = Get-Item -LiteralPath $hklmVerb -ErrorAction SilentlyContinue`,
+    `      if ($srcVerbItem) {`,
+    `        $defVerbTitle = $srcVerbItem.GetValue('')`,
+    `        if ($null -ne $defVerbTitle -and [string]$defVerbTitle -ne '') { Set-ItemProperty -LiteralPath $hkcuVerb -Name '(Default)' -Value ([string]$defVerbTitle) -ErrorAction SilentlyContinue }`,
+    `        $iconVal = $srcVerbItem.GetValue('Icon')`,
+    `        if ($null -ne $iconVal -and [string]$iconVal -ne '') { Set-ItemProperty -LiteralPath $hkcuVerb -Name 'Icon' -Value ([string]$iconVal) -ErrorAction SilentlyContinue }`,
+    `      }`,
+    `      if ($createdVerb) { Set-ItemProperty -LiteralPath $hkcuVerb -Name 'ChuanbanThemeCreatedVerbKey' -Value 1 -Type DWord -ErrorAction SilentlyContinue }`,
+    `      Set-ItemProperty -LiteralPath $hkcuCmd -Name 'ChuanbanThemeShadowedHklm' -Value 1 -Type DWord -ErrorAction SilentlyContinue`,
+    `    }`,
+    `    Set-ItemProperty -LiteralPath $hkcuCmd -Name '(Default)' -Value $newCmd -ErrorAction Stop`,
+    `    $script:regPatched += $hkcuCmd`,
+    `  } catch {}`,
+    `}`,
+    `foreach ($container in $shellContainers) {`,
+    `  $verbNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)`,
+    `  foreach ($root in @($hkcuClasses, $hklmClasses)) {`,
+    `    $cPath = Join-Path $root $container`,
+    `    if (Test-Path -LiteralPath $cPath) {`,
+    `      Get-ChildItem -LiteralPath $cPath -ErrorAction SilentlyContinue | ForEach-Object { [void]$verbNames.Add($_.PSChildName) }`,
+    `    }`,
+    `  }`,
+    `  foreach ($vn in $verbNames) { Patch-AgShellVerb (Join-Path $container $vn) }`,
+    `}`,
+    `foreach ($appRel in @('Applications\\Antigravity.exe\\shell\\open', 'Applications\\Antigravity - Insiders.exe\\shell\\open', 'antigravity\\shell\\open', 'antigravity-insiders\\shell\\open')) {`,
+    `  Patch-AgShellVerb $appRel`,
+    `}`
+  ];
+}
+
+function buildWin32ShellRegistryCleanPs() {
+  return [
+    `$hkcuClasses = if ($env:AG_WIN32_SHELL_REG_HKCU) { $env:AG_WIN32_SHELL_REG_HKCU } else { 'HKCU:\\Software\\Classes' }`,
+    `$shellContainers = @('Directory\\shell', 'Directory\\Background\\shell', '*\\shell', 'Drive\\shell')`,
+    `function Clean-AgShellVerb([string]$relVerbPath) {`,
+    `  $hkcuVerb = Join-Path $hkcuClasses $relVerbPath`,
+    `  $hkcuCmd = Join-Path $hkcuVerb 'command'`,
+    `  if (-not (Test-Path -LiteralPath $hkcuCmd)) { return }`,
+    `  try {`,
+    `    $cmdItem = Get-Item -LiteralPath $hkcuCmd -ErrorAction Stop`,
+    `    $rawCmd = [string]$cmdItem.GetValue('')`,
+    `    if ($rawCmd -notmatch 'Antigravity( - Insiders)?\\.exe') { return }`,
+    `    $shadowed = ($cmdItem.GetValue('ChuanbanThemeShadowedHklm') -eq 1)`,
+    `    if ($shadowed) {`,
+    `      $verbItem = Get-Item -LiteralPath $hkcuVerb -ErrorAction SilentlyContinue`,
+    `      if ($verbItem -and ($verbItem.GetValue('ChuanbanThemeCreatedVerbKey') -eq 1)) {`,
+    `        Remove-Item -LiteralPath $hkcuVerb -Recurse -Force -ErrorAction SilentlyContinue`,
+    `      } else {`,
+    `        Remove-Item -LiteralPath $hkcuCmd -Recurse -Force -ErrorAction SilentlyContinue`,
+    `      }`,
+    `      return`,
+    `    }`,
+    `    $cleaned = ([regex]::Replace($rawCmd, '(?i)(?<=\\s)--remote-debugging-port(=\\d+)?(?=\\s|$)', '') -replace '\\s{2,}', ' ').Trim()`,
+    `    if ($cleaned -ne $rawCmd.Trim()) { Set-ItemProperty -LiteralPath $hkcuCmd -Name '(Default)' -Value $cleaned -ErrorAction SilentlyContinue }`,
+    `  } catch {}`,
+    `}`,
+    `foreach ($container in $shellContainers) {`,
+    `  $cPath = Join-Path $hkcuClasses $container`,
+    `  if (Test-Path -LiteralPath $cPath) {`,
+    `    Get-ChildItem -LiteralPath $cPath -ErrorAction SilentlyContinue | ForEach-Object { Clean-AgShellVerb (Join-Path $container $_.PSChildName) }`,
+    `  }`,
+    `}`,
+    `foreach ($appRel in @('Applications\\Antigravity.exe\\shell\\open', 'Applications\\Antigravity - Insiders.exe\\shell\\open', 'antigravity\\shell\\open', 'antigravity-insiders\\shell\\open')) {`,
+    `  Clean-AgShellVerb $appRel`,
+    `}`
   ];
 }
 
@@ -1591,7 +1698,8 @@ function ensureCdpLaunchers(channel = 'auto', options = {}) {
       `    } catch { $skipped += $lnkPath }`,
       `  }`,
       `}`,
-      `@{ patched = $patched; already = $already; skipped = $skipped } | ConvertTo-Json -Compress -Depth 3`
+      ...buildWin32ShellRegistryPatchPs(),
+      `@{ patched = $patched; already = $already; skipped = $skipped; regPatched = $regPatched; regAlready = $regAlready } | ConvertTo-Json -Compress -Depth 3`
     ].join('\n');
     const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psPatch], {
       windowsHide: true,
@@ -1605,10 +1713,12 @@ function ensureCdpLaunchers(channel = 'auto', options = {}) {
         platform: 'win32',
         patched: normArr(parsed.patched),
         already: normArr(parsed.already),
-        skipped: normArr(parsed.skipped)
+        skipped: normArr(parsed.skipped),
+        patchedRegistryCommands: normArr(parsed.regPatched),
+        alreadyRegistryCommands: normArr(parsed.regAlready)
       };
     } catch {
-      return { platform: 'win32', patched: [], already: [], skipped: [] };
+      return { platform: 'win32', patched: [], already: [], skipped: [], patchedRegistryCommands: [], alreadyRegistryCommands: [] };
     }
   }
 
@@ -1699,7 +1809,8 @@ function removeCdpLaunchers() {
       `      }`,
       `    } catch {}`,
       `  }`,
-      `}`
+      `}`,
+      ...buildWin32ShellRegistryCleanPs()
     ].join('\n');
     spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psClean], {
       windowsHide: true,
@@ -1802,7 +1913,7 @@ function inspectWindowsKeepAliveTask(targetDir) {
     const warning = !taskEnabled
       ? `计划任务 AntigravityThemeDaemon 当前处于禁用状态，保活不会触发；请启用该任务或执行 node "${installScriptPath}" install 重新注册`
       : !hasTimedRepetition
-      ? `5 分钟保活只挂在登录触发器上，安装后到下次登录前不会重复；请执行 node "${installScriptPath}" install 重新注册`
+      ? `1 分钟保活只挂在登录触发器上，安装后到下次登录前不会重复；请执行 node "${installScriptPath}" install 重新注册`
       : null;
 
     return {
@@ -2064,6 +2175,7 @@ async function runDoctor() {
       modifiedFiles: integrity.modified,
       ...(sourceSync && !sourceSync.sameDirectory ? { sourceSync } : {})
     },
+    officialPlugins: inspectBundledOfficialPlugins(targetDir),
     keepAliveTask: inspectWindowsKeepAliveTask(targetDir),
     update: buildDoctorUpdateSection(targetDir, env),
     liveWindow: live
@@ -2088,6 +2200,226 @@ function copyDirRecursive(src, dest) {
       fs.copyFileSync(s, d);
     }
   }
+}
+
+function isFsLockError(err) {
+  const code = err && err.code;
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'ENOTEMPTY';
+}
+
+function syncDirInPlace(src, dest) {
+  try {
+    const dstStat = fs.lstatSync(dest);
+    if (dstStat.isSymbolicLink() || !dstStat.isDirectory()) {
+      fs.unlinkSync(dest);
+    }
+  } catch {}
+  fs.mkdirSync(dest, { recursive: true });
+
+  const srcEntries = fs.readdirSync(src);
+  const srcNames = new Set(srcEntries);
+
+  // 1. Overwrite files in place (NTFS-safe even when an active Sidecar holds a directory CWD lock)
+  for (const item of srcEntries) {
+    const s = path.join(src, item);
+    const d = path.join(dest, item);
+    const st = fs.statSync(s);
+    if (st.isDirectory()) {
+      syncDirInPlace(s, d);
+    } else {
+      let copied = false;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          fs.copyFileSync(s, d);
+          copied = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isFsLockError(err) || attempt === 3) break;
+          sleepSync(60 * (attempt + 1));
+        }
+      }
+      if (!copied && lastErr) throw lastErr;
+    }
+  }
+
+  // 2. Prune stale entries absent from src (gracefully skip locked dirs on Windows NTFS)
+  for (const existing of fs.readdirSync(dest)) {
+    if (srcNames.has(existing)) continue;
+    const stalePath = path.join(dest, existing);
+    try {
+      fs.rmSync(stalePath, { recursive: true, force: true });
+    } catch (err) {
+      if (!isFsLockError(err)) throw err;
+    }
+  }
+}
+
+function removeDirSafe(dirPath) {
+  if (!fs.existsSync(dirPath)) return { removed: false, fullyRemoved: true, lockedPaths: [] };
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true });
+    return { removed: true, fullyRemoved: true, lockedPaths: [] };
+  } catch (err) {
+    if (!isFsLockError(err)) throw err;
+  }
+
+  // Fallback for Windows NTFS CWD locks (e.g., running Antigravity Sidecar holding sidecars/token_analytics):
+  // Delete plugin.json, sidecar.json and all unlocked files bottom-up so host stops loading the plugin immediately,
+  // while tolerating locked empty shell directories instead of aborting install/uninstall with EBUSY.
+  const lockedPaths = [];
+  const walkRemove = (cur) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(cur);
+    } catch (err) {
+      if (isFsLockError(err)) {
+        lockedPaths.push(cur);
+        return;
+      }
+      throw err;
+    }
+    for (const name of entries) {
+      const child = path.join(cur, name);
+      let st;
+      try {
+        st = fs.lstatSync(child);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        walkRemove(child);
+      } else {
+        try {
+          fs.unlinkSync(child);
+        } catch (err) {
+          if (isFsLockError(err)) lockedPaths.push(child);
+          else throw err;
+        }
+      }
+    }
+    try {
+      fs.rmdirSync(cur);
+    } catch (err) {
+      if (isFsLockError(err)) lockedPaths.push(cur);
+      else if (err.code !== 'ENOENT') throw err;
+    }
+  };
+  walkRemove(dirPath);
+  return { removed: true, fullyRemoved: lockedPaths.length === 0, lockedPaths };
+}
+
+function resolveHostPluginsDir() {
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins');
+}
+
+function readPluginJsonSafe(pluginDir) {
+  try {
+    const p = path.join(pluginDir, 'plugin.json');
+    if (!fs.existsSync(p)) return null;
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function syncBundledOfficialPlugins(
+  srcBaseDir,
+  targetInstallDir,
+  { deployToHostConfig = true, enableTokenSidecar = true } = {}
+) {
+  const srcPluginsRoot = path.join(srcBaseDir, 'plugins');
+  const targetPluginsRoot = path.join(targetInstallDir, 'plugins');
+  const hostPluginsRoot = resolveHostPluginsDir();
+  const deployed = [];
+  const removed = [];
+  const warnings = [];
+
+  if (!isSameTargetPath(srcBaseDir, targetInstallDir) && fs.existsSync(srcPluginsRoot)) {
+    fs.mkdirSync(targetPluginsRoot, { recursive: true });
+    for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+      const s = path.join(srcPluginsRoot, pluginName);
+      const d = path.join(targetPluginsRoot, pluginName);
+      if (fs.existsSync(s)) {
+        syncDirInPlace(s, d);
+      }
+    }
+  }
+
+  const effectiveSourceRoot = fs.existsSync(targetPluginsRoot) ? targetPluginsRoot : srcPluginsRoot;
+  if (deployToHostConfig && fs.existsSync(effectiveSourceRoot)) {
+    fs.mkdirSync(hostPluginsRoot, { recursive: true });
+    for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+      const s = path.join(effectiveSourceRoot, pluginName);
+      const hostDest = path.join(hostPluginsRoot, pluginName);
+      if (pluginName === 'chuanban-token-analytics' && enableTokenSidecar === false) {
+        const existingMeta = readPluginJsonSafe(hostDest);
+        if (fs.existsSync(hostDest) && (!existingMeta || existingMeta.name === pluginName)) {
+          const rmRes = removeDirSafe(hostDest);
+          removed.push(pluginName);
+          if (!rmRes.fullyRemoved && rmRes.lockedPaths.length > 0) {
+            warnings.push(
+              `Plugin "${pluginName}" deactivated (plugin.json removed), but locked empty directory remained while Sidecar is active: ${rmRes.lockedPaths[0]}`
+            );
+          }
+        }
+        continue;
+      }
+      if (!fs.existsSync(s)) continue;
+      syncDirInPlace(s, hostDest);
+      const meta = readPluginJsonSafe(hostDest);
+      deployed.push({ name: pluginName, version: meta?.version || null, path: hostDest });
+    }
+  }
+
+  return {
+    deployedToHostConfig: deployToHostConfig,
+    hostPluginsDir: deployToHostConfig ? hostPluginsRoot : null,
+    deployed,
+    removed,
+    ...(warnings.length > 0 ? { warnings } : {})
+  };
+}
+
+function removeBundledOfficialPlugins() {
+  const hostPluginsRoot = resolveHostPluginsDir();
+  const removed = [];
+  for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+    const hostDest = path.join(hostPluginsRoot, pluginName);
+    try {
+      const st = fs.lstatSync(hostDest);
+      if (st.isSymbolicLink()) {
+        fs.unlinkSync(hostDest);
+        removed.push(pluginName);
+      } else if (st.isDirectory()) {
+        const meta = readPluginJsonSafe(hostDest);
+        if (!meta || meta.name === pluginName) {
+          removeDirSafe(hostDest);
+          removed.push(pluginName);
+        }
+      }
+    } catch {}
+  }
+  return removed;
+}
+
+function inspectBundledOfficialPlugins(targetInstallDir) {
+  const hostPluginsRoot = resolveHostPluginsDir();
+  const items = {};
+  for (const pluginName of BUNDLED_OFFICIAL_PLUGINS) {
+    const bundledMeta = readPluginJsonSafe(path.join(targetInstallDir, 'plugins', pluginName));
+    const hostDir = path.join(hostPluginsRoot, pluginName);
+    const hostMeta = readPluginJsonSafe(hostDir);
+    items[pluginName] = {
+      bundledPresent: Boolean(bundledMeta),
+      bundledVersion: bundledMeta?.version || null,
+      hostInstalled: Boolean(hostMeta),
+      hostVersion: hostMeta?.version || null,
+      hostPath: hostMeta ? hostDir : null
+    };
+  }
+  return { hostPluginsDir: hostPluginsRoot, plugins: items };
 }
 
 function sleepSync(ms) {
@@ -2447,7 +2779,7 @@ WantedBy=default.target
     const startupDir = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
     const vbsFile = path.join(startupDir, 'AntigravityThemeDaemon.vbs');
     const localVbsFile = path.join(targetDir, 'AntigravityThemeDaemon.vbs');
-    // 传入 --keep-alive：PT5M 周期保活探测到健康守护仍在运行时直接静默退出（不强杀清缓存），仅在进程意外退出/被误杀后自动复活
+    // 传入 --keep-alive：PT1M 周期保活探测到健康守护仍在运行时直接静默退出（不强杀清缓存），仅在进程意外退出/被误杀后 60 秒内自动复活
     const cmd = `""${process.execPath}"" --disable-warning=ExperimentalWarning ""${wrapperDaemon}"" --keep-alive`;
     const vbsContent = `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${cmd}", 0, False\r\n`;
     try {
@@ -2487,8 +2819,8 @@ WantedBy=default.target
     const principalId = userSid || userAuthor;
     const sddl = `D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FA;;;IU)${userSid ? `(A;;FA;;;${userSid})` : ''}S:(ML;;NW;;;ME)`;
     // LogonTrigger 上的 Repetition 要等登录事件发生后才开始，install/升级在登录之后执行，所以下次登录前不会重复；
-    // 改由 TimeTrigger 承载每 5 分钟的重复，不写 Duration 即无限期；
-    // 首次周期触发在 StartBoundary+5min，install 末尾的 /Run 会立即补跑一次。
+    // 改由 TimeTrigger 承载每 1 分钟（PT1M）的轻量重复，不写 Duration 即无限期（守护在线时 --keep-alive 25ms 即刻零开销退出，意外被杀后 <=60s 自动复活）；
+    // 首次周期触发在 StartBoundary+1min，install 末尾的 /Run 会立即补跑一次。
     const pad2 = (n) => String(n).padStart(2, '0');
     const nowLocal = new Date();
     const startBoundary = `${nowLocal.getFullYear()}-${pad2(nowLocal.getMonth() + 1)}-${pad2(nowLocal.getDate())}T${pad2(nowLocal.getHours())}:${pad2(nowLocal.getMinutes())}:00`;
@@ -2523,7 +2855,7 @@ WantedBy=default.target
       '    </LogonTrigger>',
       '    <TimeTrigger>',
       '      <Repetition>',
-      '        <Interval>PT5M</Interval>',
+      '        <Interval>PT1M</Interval>',
       '        <StopAtDurationEnd>false</StopAtDurationEnd>',
       '      </Repetition>',
       `      <StartBoundary>${startBoundary}</StartBoundary>`,
@@ -2582,7 +2914,7 @@ WantedBy=default.target
             const installScriptPath = path.join(targetDir, 'install.mjs');
             const reason = !triggerCheck.taskEnabled
               ? '现有任务当前处于禁用状态（<Settings><Enabled>false</Enabled>）'
-              : '现有任务缺少定时重复触发器（安装后至下次登录前 5 分钟保活不会生效）';
+              : '现有任务缺少定时重复触发器（安装后至下次登录前 1 分钟保活不会生效）';
             taskUpdateWarning = `未能覆盖更新计划任务 AntigravityThemeDaemon（可能因旧任务由管理员权限创建），且${reason}。请以管理员身份运行 node "${installScriptPath}" install，或先管理员执行 schtasks /Delete /TN AntigravityThemeDaemon /F 后重装。`;
           }
         }
@@ -2776,10 +3108,9 @@ async function runInstall() {
     fs.rmSync(targetCore, { recursive: true, force: true });
     copyDirRecursive(srcCore, targetCore);
 
-    // 全功能增强版默认安装：自动备份旧 user/（如有）并完整部署本仓库的 4,076 词条、圆环遥测、原习惯字体、侧栏增强、scripts/ 与 themes/areset/（传 --keep-existing-user 可跳过覆盖）
-    const keepExistingUser = hasFlag('--keep-existing-user');
+    // user/ 层默认永不覆盖已有文件；仅在显式传入 --sync-user 时先备份旧 user/ 再按标准 4 模板白名单同步
     const USER_TEMPLATE_FILES = ['config.json', 'custom.css', 'i18n.override.json', 'custom.js'];
-    if (!keepExistingUser && fs.existsSync(targetUser)) {
+    if (syncUser && fs.existsSync(targetUser)) {
       const userStamp = new Date().toISOString().replace(/[:.]/g, '-') + '-user';
       const stampedUserBackupDir = path.join(backupsDir, userStamp);
       fs.mkdirSync(backupsDir, { recursive: true });
@@ -2790,30 +3121,17 @@ async function runInstall() {
     for (const item of USER_TEMPLATE_FILES) {
       const s = path.join(srcUser, item);
       const d = path.join(targetUser, item);
-      if (!fs.existsSync(s)) continue;
-      if (!fs.existsSync(d)) {
+      if (fs.existsSync(s) && (!fs.existsSync(d) || syncUser)) {
         fs.copyFileSync(s, d);
-      } else if (!keepExistingUser || syncUser) {
-        if (item === 'i18n.override.json') {
-          try {
-            const oldDict = JSON.parse(fs.readFileSync(d, 'utf8').replace(/^\uFEFF/, ''));
-            const repoDict = JSON.parse(fs.readFileSync(s, 'utf8').replace(/^\uFEFF/, ''));
-            const mergedDict = Object.assign({}, oldDict, repoDict);
-            fs.writeFileSync(d, JSON.stringify(mergedDict, null, 2) + '\n', 'utf8');
-          } catch {
-            fs.copyFileSync(s, d);
-          }
-        } else {
-          fs.copyFileSync(s, d);
-        }
       }
     }
 
-    // 完整部署内置 scripts/（本地技能自动汉化 + 代理启动器 + 增强守护脚本）与 themes/areset/（5 套离线创意皮肤 + 像素字体）
-    for (const extraSub of ['scripts', 'themes']) {
-      const es = path.join(__dirname, extraSub);
-      if (fs.existsSync(es)) {
-        copyDirRecursive(es, path.join(targetDir, extraSub));
+    for (const extraDir of ['themes', 'scripts']) {
+      const sDir = path.join(__dirname, extraDir);
+      const dDir = path.join(targetDir, extraDir);
+      if (fs.existsSync(sDir)) {
+        fs.rmSync(dDir, { recursive: true, force: true });
+        copyDirRecursive(sDir, dDir);
       }
     }
 
@@ -2848,15 +3166,17 @@ async function runInstall() {
     currentCfg.channel = 'auto';
   }
   if (preset) {
-    currentCfg.preset = preset === 'high-contrast' ? 'absolutely' : preset;
+    currentCfg.preset = preset === 'high-contrast' ? 'morandi' : preset;
   } else if (!currentCfg.preset || currentCfg.preset === 'high-contrast') {
     currentCfg.preset = 'absolutely';
   }
-  if (!currentCfg.metricsMode) currentCfg.metricsMode = 'full';
   if (darkPreset) {
     currentCfg.darkPreset = darkPreset;
   } else if (!currentCfg.darkPreset) {
     currentCfg.darkPreset = 'onyx';
+  }
+  if (!currentCfg.metricsMode) {
+    currentCfg.metricsMode = 'full';
   }
   currentCfg.installedLocale = 'zh-CN';
   if ('fontMode' in currentCfg) {
@@ -2872,7 +3192,6 @@ async function runInstall() {
     'perfShield',
     'composerWaxSeal',
     'contextMenu',
-    'updateCheck',
     'deadlockHealer',
     'coldBootHealer',
     'zoomShortcuts',
@@ -2883,6 +3202,9 @@ async function runInstall() {
     if (typeof currentCfg.modules[modKey] !== 'boolean') {
       currentCfg.modules[modKey] = true;
     }
+  }
+  if (typeof currentCfg.modules.updateCheck !== 'boolean') {
+    currentCfg.modules.updateCheck = false;
   }
   // 自动清理早期版本遗留在 user/config.json 中的出厂默认 selectors，确保后续升级由 core/runtime.js 统一托管
   if (currentCfg.selectors && typeof currentCfg.selectors === 'object') {
@@ -2904,6 +3226,11 @@ async function runInstall() {
     fs.writeFileSync(userConfigPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8');
   }
 
+  const officialPluginsStatus = syncBundledOfficialPlugins(__dirname, targetDir, {
+    deployToHostConfig: !isCustomSandboxTarget,
+    enableTokenSidecar: currentCfg.modules?.tokenAnalytics !== false
+  });
+
   const realDaemon = path.join(targetCore, 'daemon.mjs');
   let argvStatus = { skipped: true, reason: 'custom-target-dir' };
   let launcherStatus = { skipped: true, reason: 'custom-target-dir' };
@@ -2914,21 +3241,16 @@ async function runInstall() {
     argvStatus = ensureArgvRemoteDebugging(currentCfg.channel);
     launcherStatus = ensureCdpLaunchers(currentCfg.channel, { withLauncher: hasFlag('--with-launcher') });
 
-    // 部署增强版守护脚本与代理启动器至 ~/.gemini/antigravity/scripts/（保留全部 AreSet 皮肤桥接、Sidecar 汉化与 --keep-alive 快速透传）
+    // 部署增强版守护包装器 ~/.gemini/antigravity/scripts/antigravity-font-daemon.mjs（含 AreSet 5 皮肤热切换桥、本地技能汉化与边车注入）
     const scriptsDir = path.join(os.homedir(), '.gemini', 'antigravity', 'scripts');
     fs.mkdirSync(scriptsDir, { recursive: true });
     const wrapperDaemon = path.join(scriptsDir, 'antigravity-font-daemon.mjs');
     const bundledWrapper = path.join(targetDir, 'scripts', 'antigravity-font-daemon.mjs');
-    const srcBundledWrapper = path.join(__dirname, 'scripts', 'antigravity-font-daemon.mjs');
-    const srcLauncherPs1 = path.join(__dirname, 'scripts', 'launch_antigravity_auto.ps1');
-    if (process.platform === 'win32' && fs.existsSync(srcLauncherPs1)) {
-      const dstLauncher = path.join(scriptsDir, 'launch_antigravity_auto.ps1');
-      if (!fs.existsSync(dstLauncher)) fs.copyFileSync(srcLauncherPs1, dstLauncher);
-    }
     if (fs.existsSync(bundledWrapper)) {
       fs.copyFileSync(bundledWrapper, wrapperDaemon);
-    } else if (fs.existsSync(srcBundledWrapper)) {
-      fs.copyFileSync(srcBundledWrapper, wrapperDaemon);
+      try {
+        fs.chmodSync(wrapperDaemon, 0o755);
+      } catch {}
     } else {
       const realDaemonUrl = pathToFileURL(realDaemon).href;
       fs.writeFileSync(
@@ -2937,12 +3259,16 @@ async function runInstall() {
         { encoding: 'utf8', mode: 0o755 }
       );
     }
-    // 立即执行一次本地已安装技能/插件/Sidecar 清单汉化
-    const locSkillsScript = path.join(targetDir, 'scripts', 'localize-local-skills.mjs');
-    if (fs.existsSync(locSkillsScript)) {
-      try {
-        spawnSync(process.execPath, [locSkillsScript], { stdio: 'inherit' });
-      } catch {}
+    if (process.platform === 'win32') {
+      const bundledPs1 = path.join(targetDir, 'scripts', 'launch_antigravity_auto.ps1');
+      const dstPs1 = path.join(scriptsDir, 'launch_antigravity_auto.ps1');
+      if (fs.existsSync(bundledPs1) && !fs.existsSync(dstPs1)) {
+        fs.copyFileSync(bundledPs1, dstPs1);
+      }
+    }
+    const locScript = path.join(targetDir, 'scripts', 'localize-local-skills.mjs');
+    if (fs.existsSync(locScript)) {
+      spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', locScript], { stdio: 'inherit' });
     }
 
     // 注册/更新跨平台自启服务（热升级阶段 A 传入 --skip-service-restart 时先执行 --once 实机验活，验收通过后再由外层统一重启服务）
@@ -2958,11 +3284,91 @@ async function runInstall() {
     });
   }
 
-  const postEnv = isCustomSandboxTarget ? env : await detectEnvironment(currentCfg.channel);
-  const live = isCustomSandboxTarget ? { skipped: true, reason: 'custom-target-dir' } : await inspectLiveWindow(postEnv);
-  const fontsReport = buildFontReport(postEnv);
-  const needsCdpRelaunch =
+  let postEnv = isCustomSandboxTarget ? env : await detectEnvironment(currentCfg.channel);
+  let live = isCustomSandboxTarget ? { skipped: true, reason: 'custom-target-dir' } : await inspectLiveWindow(postEnv);
+  let autoRelaunchStatus = null;
+  let needsCdpRelaunch =
     !isCustomSandboxTarget && !live.reachable && postEnv.cdpStatus === 'missing_opt_in_flag';
+
+  if (
+    needsCdpRelaunch &&
+    !hasFlag('--skip-service-restart') &&
+    !hasFlag('--no-auto-relaunch') &&
+    currentCfg.enabled !== false &&
+    currentCfg.modules?.cdpAutoRelaunch !== false
+  ) {
+    const sessionCtx = detectAntigravityHostSessionContext();
+    const activeWals = hasRecentActiveConversationWal(currentCfg.channel, 15);
+    if (sessionCtx.isAgentToolCall) {
+      autoRelaunchStatus = {
+        performed: false,
+        deferred: true,
+        reason: 'running_inside_antigravity_agent_turn'
+      };
+    } else if (activeWals.length > 0) {
+      autoRelaunchStatus = {
+        performed: false,
+        deferred: true,
+        reason: 'active_conversation_wal_detected',
+        activeWals
+      };
+    } else if (sessionCtx.isDescendantOfHost) {
+      try {
+        const relaunchScript = path.join(targetDir, 'install.mjs');
+        const child = spawn(
+          process.execPath,
+          [
+            '--disable-warning=ExperimentalWarning',
+            relaunchScript,
+            'relaunch',
+            '--channel',
+            currentCfg.channel || 'auto',
+            '--target-dir',
+            targetDir,
+            '--delay-ms',
+            '1200'
+          ],
+          {
+            cwd: os.homedir(),
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+          }
+        );
+        child.unref();
+        autoRelaunchStatus = {
+          performed: 'scheduled-detached',
+          delayMs: 1200,
+          pid: child.pid || null,
+          reason: 'integrated_terminal_handoff'
+        };
+        needsCdpRelaunch = false;
+      } catch (err) {
+        autoRelaunchStatus = {
+          performed: false,
+          error: String(err?.message || err)
+        };
+      }
+    } else {
+      const relRes = await executeClientRelaunchCore({
+        channel: currentCfg.channel,
+        targetDir,
+        force: false,
+        reason: 'install-auto-takeover'
+      });
+      autoRelaunchStatus = {
+        performed: Boolean(relRes.ok),
+        stoppedPids: relRes.stoppedPids || [],
+        proxySource: relRes.proxySource || 'none',
+        reason: relRes.ok ? 'external_terminal_auto_takeover' : relRes.reason || 'relaunch_incomplete'
+      };
+      postEnv = await detectEnvironment(currentCfg.channel);
+      live = relRes.live?.reachable ? relRes.live : await inspectLiveWindow(postEnv);
+      needsCdpRelaunch = !live.reachable && postEnv.cdpStatus === 'missing_opt_in_flag';
+    }
+  }
+
+  const fontsReport = buildFontReport(postEnv);
   const keepAliveUpgradeWarning =
     !isCustomSandboxTarget && serviceInfo && typeof serviceInfo === 'object' ? serviceInfo.taskUpdateWarning || null : null;
   const warnings = keepAliveUpgradeWarning ? [keepAliveUpgradeWarning] : [];
@@ -2986,7 +3392,9 @@ async function runInstall() {
         userBackupCreated,
         argvStatus,
         launcherStatus,
+        officialPluginsStatus,
         serviceInfo,
+        autoRelaunch: autoRelaunchStatus,
         fonts: fontsReport,
         warnings,
         config: currentCfg,
@@ -3488,28 +3896,104 @@ function buildRelaunchPlan(cmdLine, targetMeta = {}) {
   return { args, env, preservedProxyArgs, proxySource };
 }
 
-async function runRelaunch() {
-  const channel = getArg('--channel', 'auto');
-  const force = hasFlag('--force');
-  const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
+function detectAntigravityHostSessionContext() {
+  const isAgentToolCall = Boolean(
+    process.env.ANTIGRAVITY_SOURCE_METADATA ||
+      process.env.ANTIGRAVITY_AGENT ||
+      process.env.ANTIGRAVITY_CONVERSATION_ID ||
+      process.env.AG_FORCE_INSIDE_AGENT_TEST === '1'
+  );
+  if (process.env.AG_FORCE_EXTERNAL_TERMINAL_TEST === '1') {
+    return { isAgentToolCall: false, isDescendantOfHost: false };
+  }
+  if (isAgentToolCall) {
+    return { isAgentToolCall: true, isDescendantOfHost: true };
+  }
+  if (
+    /^antigravity$/i.test(String(process.env.TERM_PROGRAM || '').trim()) ||
+    Boolean(process.env.ANTIGRAVITY_IPC_HOOK || process.env.VSCODE_IPC_HOOK_CLI)
+  ) {
+    return { isAgentToolCall: false, isDescendantOfHost: true };
+  }
+
+  let curPid = Number(process.ppid) || 0;
+  if (curPid <= 1) return { isAgentToolCall: false, isDescendantOfHost: false };
+
+  if (process.platform === 'darwin' || process.platform === 'linux') {
+    try {
+      const ps = spawnSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf8', timeout: 2000 });
+      if (ps.status === 0 && ps.stdout) {
+        const table = new Map();
+        for (const line of String(ps.stdout).split(/\r?\n/)) {
+          const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+          if (m) {
+            table.set(Number(m[1]), { ppid: Number(m[2]), cmd: m[3] });
+          }
+        }
+        for (let hop = 0; hop < 16 && curPid > 1; hop++) {
+          const row = table.get(curPid);
+          if (!row) break;
+          if (/Antigravity(?:\s-\sInsiders)?\.app\/|\/antigravity(?:-insiders)?(?:\s|$)|\/Resources\/bin\/language_server/i.test(row.cmd)) {
+            return { isAgentToolCall: false, isDescendantOfHost: true };
+          }
+          if (row.ppid === curPid) break;
+          curPid = row.ppid;
+        }
+      }
+    } catch {}
+    return { isAgentToolCall: false, isDescendantOfHost: false };
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      const psTree = [
+        `$ErrorActionPreference = 'SilentlyContinue'`,
+        `$map = @{}`,
+        `Get-CimInstance Win32_Process | ForEach-Object { $map[[int]$_.ProcessId] = @{ ppid = [int]$_.ParentProcessId; name = [string]$_.Name; exe = [string]$_.ExecutablePath } }`,
+        `$cur = ${curPid}; $hit = $false`,
+        `for ($i = 0; $i -lt 16 -and $cur -gt 4; $i++) {`,
+        `  $n = $map[$cur]; if ($null -eq $n) { break }`,
+        `  if ($n.name -match '^Antigravity( - Insiders)?\\.exe$|^language_server' -or $n.exe -match '\\\\Antigravity( - Insiders)?\\\\') { $hit = $true; break }`,
+        `  if ($n.ppid -eq $cur) { break }`,
+        `  $cur = $n.ppid`,
+        `}`,
+        `Write-Output $(if ($hit) { '1' } else { '0' })`
+      ].join('; ');
+      const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psTree], {
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 3500
+      });
+      if (String(r.stdout || '').trim() === '1') {
+        return { isAgentToolCall: false, isDescendantOfHost: true };
+      }
+    } catch {}
+  }
+  return { isAgentToolCall: false, isDescendantOfHost: false };
+}
+
+async function executeClientRelaunchCore({
+  channel = 'auto',
+  targetDir = resolveDefaultTargetDir(),
+  force = false,
+  delayMs = 0,
+  reason = 'manual-cli-relaunch'
+} = {}) {
   const daemonPath = path.join(targetDir, 'core', 'daemon.mjs');
+  if (delayMs > 0) {
+    sleepSync(Math.min(10000, delayMs));
+  }
 
   if (!force) {
     const activeWals = hasRecentActiveConversationWal(channel, 15);
     if (activeWals.length > 0) {
-      console.error(
-        JSON.stringify(
-          {
-            ok: false,
-            reason: 'active_conversation_detected',
-            activeWals,
-            hint: 'An Agent conversation updated its WAL within the last 15s. Wait until the turn finishes, or pass --force to relaunch anyway.'
-          },
-          null,
-          2
-        )
-      );
-      process.exit(2);
+      return {
+        ok: false,
+        exitCode: 2,
+        reason: 'active_conversation_detected',
+        activeWals,
+        hint: 'An Agent conversation updated its WAL within the last 15s. Wait until the turn finishes, or pass --force to relaunch anyway.'
+      };
     }
   }
 
@@ -3517,19 +4001,36 @@ async function runRelaunch() {
   const procsToStop = hostBefore.runningProcesses;
   const home = os.homedir();
 
-  // 写入防重入冷却锁，告知后台守护进程 M2 本次为主动接力重启
+  // 写入防重入冷却锁，告知后台守护进程 M2 本次为主动接力重启（按通道隔离且保留其他通道及历史熔断状态）
   const guardFile = path.join(os.tmpdir(), 'ag-cdp-relaunch-guard.json');
   try {
     const prevGuard = fs.existsSync(guardFile) ? JSON.parse(fs.readFileSync(guardFile, 'utf8')) : {};
     const prevHandled = Array.isArray(prevGuard.handledPids) ? prevGuard.handledPids : [];
+    const relaunchNowMs = Date.now();
+    const targetCh = procsToStop[0]?.channel || (channel === 'insiders' ? 'insiders' : 'stable');
+    const prevByChannel =
+      prevGuard && typeof prevGuard.byChannel === 'object' && !Array.isArray(prevGuard.byChannel)
+        ? { ...prevGuard.byChannel }
+        : {};
+    const prevChEntry =
+      prevByChannel[targetCh] && typeof prevByChannel[targetCh] === 'object' ? prevByChannel[targetCh] : {};
+    prevByChannel[targetCh] = {
+      ...prevChEntry,
+      lastRelaunchAtMs: relaunchNowMs,
+      lastOldPid: procsToStop[0]?.pid || 0,
+      cdpConfirmedAtMs: 0,
+      unconfirmedStreak: 0,
+      reason
+    };
     fs.writeFileSync(
       guardFile,
       JSON.stringify(
         {
-          lastRelaunchAtMs: Date.now(),
-          lastChannel: channel,
-          reason: 'manual-cli-relaunch',
-          handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)]))
+          lastRelaunchAtMs: relaunchNowMs,
+          lastChannel: targetCh,
+          reason,
+          handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)])),
+          byChannel: prevByChannel
         },
         null,
         2
@@ -3619,8 +4120,7 @@ async function runRelaunch() {
     });
     child.unref();
   } else {
-    console.error(JSON.stringify({ ok: false, reason: 'executable_not_found' }, null, 2));
-    process.exit(1);
+    return { ok: false, exitCode: 1, reason: 'executable_not_found' };
   }
 
   let live = { reachable: false };
@@ -3640,24 +4140,40 @@ async function runRelaunch() {
   }
 
   const ok = Boolean(live.reachable && live.state?.hasStyle);
-  console.log(
-    JSON.stringify(
-      {
-        ok,
-        stoppedPids: procsToStop.map((p) => p.pid),
-        proxySource: relaunchPlan.proxySource,
-        preservedProxyArgs: relaunchPlan.preservedProxyArgs.map(redactProxyCredentials),
-        version: live.state?.version || null,
-        themeStyle: Boolean(live.state?.hasStyle),
-        dictCount: live.state?.dictCount || 0,
-        pillMounted: Boolean(live.state?.pillMounted),
-        live
-      },
-      null,
-      2
-    )
-  );
-  if (!ok) process.exit(1);
+  return {
+    ok,
+    exitCode: ok ? 0 : 1,
+    stoppedPids: procsToStop.map((p) => p.pid),
+    proxySource: relaunchPlan.proxySource,
+    preservedProxyArgs: relaunchPlan.preservedProxyArgs.map(redactProxyCredentials),
+    version: live.state?.version || null,
+    themeStyle: Boolean(live.state?.hasStyle),
+    dictCount: live.state?.dictCount || 0,
+    pillMounted: Boolean(live.state?.pillMounted),
+    live
+  };
+}
+
+async function runRelaunch() {
+  const channel = getArg('--channel', 'auto');
+  const force = hasFlag('--force');
+  const delayMs = Math.max(0, parseInt(getArg('--delay-ms', '0'), 10) || 0);
+  const targetDir = path.resolve(getArg('--target-dir', resolveDefaultTargetDir()));
+  const res = await executeClientRelaunchCore({
+    channel,
+    targetDir,
+    force,
+    delayMs,
+    reason: 'manual-cli-relaunch'
+  });
+  if (!res.ok && (res.reason === 'active_conversation_detected' || res.reason === 'executable_not_found')) {
+    const { exitCode, ...payload } = res;
+    console.error(JSON.stringify(payload, null, 2));
+    process.exit(exitCode || 1);
+  }
+  const { exitCode, ...payload } = res;
+  console.log(JSON.stringify(payload, null, 2));
+  if (!res.ok) process.exit(exitCode || 1);
 }
 
 async function runVerify() {
@@ -6424,6 +6940,7 @@ async function runUninstall() {
   }
   stopRunningDaemonProcesses();
   removeCdpLaunchers();
+  removeBundledOfficialPlugins();
   try {
     const cacheDir = path.join(targetDir, '.cache');
     if (fs.existsSync(cacheDir)) fs.rmSync(cacheDir, { recursive: true, force: true });

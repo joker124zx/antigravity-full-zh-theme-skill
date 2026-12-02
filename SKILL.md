@@ -1,17 +1,17 @@
 ---
 name: antigravity-zh-cn
-description: Antigravity (AGY) 全域汉化、12 套全风格皮肤与效率增强完全体技能包（v2.2.0 · 基于 Anarcadia/chuanban-antigravity-theme-patch v6.1.3 内核 + AreSet01 五套离线创意皮肤 + 4,076 条全域汉化 + 原习惯经典字体开关 + 右下角圆环上下文与实时模型配额池卡片 + 侧边栏最近任务/折叠角标增强 + /compact 自动压缩 + Win10/Win11/macOS 一键全量安装）。当用户要求安装、修复或定制 Antigravity 汉化、字体与主题皮肤时触发。
+description: Antigravity (AGY) 全域汉化、13 套全风格皮肤与效率增强完全体技能包（v2.3.0 · 基于 Anarcadia/chuanban-antigravity-theme-patch v6.2.2 内核 + AreSet01 五套离线创意皮肤 + 4,197 条全域汉化 + 原习惯经典字体开关 + 右下角圆环上下文与实时模型配额池卡片 + 侧边栏最近任务/折叠角标增强 + /compact 自动压缩 + Win10/Win11/macOS 一键全量安装）。当用户要求安装、修复或定制 Antigravity 汉化、字体与主题皮肤时触发。
 ---
 
-# 船板的 Antigravity 主题、字体与汉化补丁（v6.1.3 · AI Agent 部署与改装契约）
+# 船板的 Antigravity 主题、字体与汉化补丁（v6.2.2 · AI Agent 部署与改装契约）
 
 ---
 
-## ★ 全功能增强版（`joker124zx/antigravity-full-zh-theme-skill` `v2.2.0`）专属说明（Agent 必读）
+## ★ 全功能增强版（`joker124zx/antigravity-full-zh-theme-skill` `v2.3.0`）专属说明（Agent 必读）
 
-本仓库在保持上游 `core/*`（`v6.1.3`）100% 原始 SHA-256 完整性（`coreIntegrity.clean: true`）的基础上，已预置并由 `node install.mjs install` **默认全自动一键部署**以下全部增强组件（兼容 **Windows 10 / Windows 11 / macOS / Linux**）：
-1. **4,076 条全域汉化词库**：除客户端本体 UI 外，完整覆盖插件市场 90+ 插件介绍、本地已装技能/插件/Sidecar 清单自动汉化（`scripts/localize-local-skills.mjs`）及第三方 `plugin://` 扩展面板。
-2. **离线自包含 12 套全风格皮肤（零修改 `app.asar` · 0.05s 秒切）**：在「系统设置 → 常规 → 外观」同屏提供船板 7 套书卷/莫兰迪/草墨皮肤 + 内置 `themes/areset/` 五套创意皮肤（🎭 P5怪盗 / 🍵 抹茶手账 / ✒️ 漫画手绘 / 👾 8-Bit像素 / 🔮 液态玻璃 + 中文像素字体）。
+本仓库在保持上游 `core/*`（`v6.2.2`）100% 原始 SHA-256 完整性（`coreIntegrity.clean: true`）的基础上，已预置并由 `node install.mjs install` **默认全自动一键部署**以下全部增强组件（兼容 **Windows 10 / Windows 11 / macOS / Linux**）：
+1. **4,197 条全域汉化词库**：除客户端本体 UI 外，完整覆盖插件市场 90+ 插件介绍、本地已装技能/插件/Sidecar 清单自动汉化（`scripts/localize-local-skills.mjs`）及第三方 `plugin://` 扩展面板。
+2. **离线自包含 13 套全风格皮肤（零修改 `app.asar` · 0.05s 秒切）**：在「系统设置 → 常规 → 外观」同屏提供船板 8 套书卷/莫兰迪/草墨皮肤 + 内置 `themes/areset/` 五套创意皮肤（🎭 P5怪盗 / 🍵 抹茶手账 / ✒️ 漫画手绘 / 👾 8-Bit像素 / 🔮 液态玻璃 + 中文像素字体）。
 3. **三档「字体习惯」独立开关**：默认启用清脆零晕墨的 **★ 原习惯经典字体**（更纱黑体 UI + Georgia / 等距更纱 Slab 正文），支持随时切换 `v6 书卷衬线` 或 `跟随皮肤`。
 4. **右下角 `◔ XX%` 圆环上下文胶囊 + 实时模型配额池仪表盘**：悬停即可查看 Token 构成、生成速率、缓存命中率、当前模型与 Claude 独立池剩余配额百分比及重置倒计时，支持一键/自动原生 `/compact` 芯片压缩。
 5. **侧边栏效率增强 & 超长代码折叠 & 新会话自动中文标题**：内置侧边栏「最近 15 条分组视图」小铃铛切换、折叠项目运行角标、>26 行超长代码右上角一键收起按钮。
@@ -25,7 +25,7 @@ description: Antigravity (AGY) 全域汉化、12 套全风格皮肤与效率增�
 
 
 > **核心摘要（致执行端 AI Agent）**：
-> - **功能边界**：纯运行时本地回环 CDP 注入（不改 `.asar`、不破系统签名、零第三方 npm 依赖），适配 Google Antigravity **`2.36.0+` / `2.35.x` / `2.34.0+`**：
+> - **功能边界**：纯运行时本地回环 CDP 注入（不改 `.asar`、不破系统签名、零第三方 npm 依赖），适配 Google Antigravity **`2.37.0+` / `2.35.x` / `2.34.0+`**：
 >   - **七段式主题、跟随系统开关、双语热切换与一键热升级**：默认启用 **`"morandi"`（莫兰迪古典矿物：暖宣纸底 × 烟岚石青单层 `2px` 输入框与按钮）**，并新增现代扁平草木双皮肤 **`"meadow"`（草墨石砚：潜意识级细磨石灰石画布 × 石砚青灰外框 × 森草绿 `1px` 扁平输入框与无衬线正文，macOS 开启活字润墨、Windows 严格零晕墨清脆渲染）** 与 **`"forest-night"`（幽林深色：暖松炭黑 × 翠草绿扁平夜间模式，Windows 严格零晕墨）**；在「系统设置 → 外观界面」嵌入 **`[ A 原版配色 | ✳️ Absolutely！ | MO 莫兰迪色 | 🌱 草墨石砚 | 🌲 幽林深色 | 📖 暖纸深色 | 🌙 深色 ]`** 七段式切换（`A` 原版配色 `<1ms` 零开销回退官方配色与原版字体）、独立 **「跟随系统」** 日夜配对开关（保留浅色 `preset` 与深色 `darkPreset` 任意自由配对，点击相反极性预设即时预览并自动退出跟随）、独立 **`[ EN | 中文 ]`** 二元语言切换（`EN` 态观察器零开销休眠）及底部 **「主题补丁版本 / 立即热升级」** 行（支持 CLI `node install.mjs upgrade` 两阶段实机验活与失败自动回滚，绝不强杀重启客户端），自动持久化至 `user/config.json` 并同步 Windows 原生标题栏（含 `--custom-window-controls` 高对比自绘控制键）与 `Swarm` 子帧；
 >   - **四层排版与双层遥测**：UI 西文直连官方 `Google Sans Flex` 可变字体（`#ag-font-faces` 常驻隔离防切换缺字）× 中文 `AgSarasaUI` 更纱黑体字重桥接；对话正文在书卷系皮肤下采用 `Anthropic Serif` + `Sarasa Mono Slab SC` 衬线，在 `草墨石砚` / `幽林深色` 下自动切换为 `Google Sans Flex`（释放 `wdth: 100` 舒展轴与 `slnt: -10` 斜体轴）+ 更纱黑体现代无衬线；代码与 `.inline-pill[data-uri]` 文件胶囊采用 `Anthropic Mono` 等宽；输入框采用单层合并边框（完整适配 `2.36.0` 最大化副栏悬浮胶囊）；内置 `2,371` 条零冲突汉化（含 `/` 斜杠命令描述与 Swarm 面板 `1.5s` 轮询零闪烁实例级护盾）、多路分屏/`/btw`/子 Agent 侧栏独立 SQLite 实时指标胶囊（`260ms` 悬浮意图防误触 + Remote SSH 无本地库自动隐身），以及「系统设置 → 本地扩展 → Token 统计」全量多维归因面板（支持 `modules.tokenAnalytics: false` 动态裁剪 ~100 KB 载荷）。
 > - **真注入肉眼验真三特征（防 `2.33.0` 原生 `Google Sans Flex` 视觉假象）**：
@@ -88,8 +88,8 @@ chuanban-antigravity-theme-patch/
 ├── CHANGELOG.md                # 版本演进记录
 ├── LICENSE                     # MIT 开源许可协议
 ├── core/                       # 【只读内核】随版本升级原子替换，Agent 严禁直接修改
-│   ├── manifest.json           # 版本号（6.1.3）、三端地址与 core/* 四件套 SHA-256 校验清单
-│   ├── daemon.mjs              # Node CDP 守护进程（宿主独占指纹门禁、2.33.0+~2.36.0+ M2 冷启动自动接力重启与 OS 分层启动参数/Windows 系统代理保留、双镜像低频只读更新检测与一键热升级桥接、Windows .lnk 限深更新自愈、NTFS 原子写盘退避防锁、SingletonLock/lockfile 全平台零子进程空闲短路、SQLite O(1) 增量胶囊与全量 Token 统计归因、WSL2 双轨只读读取、Swarm 子帧同步与载荷裁剪、2.5s 热重载感知）
+│   ├── manifest.json           # 版本号（6.2.2）、三端地址与 core/* 四件套 SHA-256 校验清单
+│   ├── daemon.mjs              # Node CDP 守护进程（宿主独占指纹门禁、2.33.0+~2.37.0+ M2 冷启动自动接力重启与 OS 分层启动参数/Windows 系统代理保留、双镜像低频只读更新检测与一键热升级桥接、Windows .lnk 限深更新自愈、NTFS 原子写盘退避防锁、SingletonLock/lockfile 全平台零子进程空闲短路、SQLite O(1) 增量胶囊与全量 Token 统计归因、WSL2 双轨只读读取、Swarm 子帧同步与载荷裁剪、2.5s 热重载感知）
 │   ├── runtime.js              # 浏览器端注入引擎（七段式外观主题 +「跟随系统」日夜配对开关 + `[ EN | 中文 ]` 二元语言零重刷切换 + 补丁版本行与一键热升级、#ag-font-faces 常驻字库防缺字、Windows TitleBarOverlay 零过渡污染同步、Swarm 子帧 1.5s 轮询零闪烁护盾与原版底色还原、O(1) 观察器短路、指标胶囊 260ms 悬浮意图与 rAF 合批）
 │   ├── theme.css               # 样式表（莫兰迪古典矿物默认视觉、草墨石砚无损细磨石纹无衬线浅色皮肤与幽林深色草木夜间皮肤、烟岚石青/火漆/森草绿单层合并输入框与 2.36.0 悬浮胶囊同心圆角适配、`Absolutely！` 与暖纸/深海深色预设、2.35.0+ 自绘窗口控制键高对比适配、指标胶囊与 Token 统计 `@container` 自适应面板）
 │   └── i18n.json               # 2,371 条零冲突标准 JSON 基准词典（兼容 PowerShell 5.1 ConvertFrom-Json，挂载至 Object.create(null)）

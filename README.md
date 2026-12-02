@@ -1,15 +1,15 @@
-# Antigravity 全域汉化、12 套皮肤与效率增强完全体 (v2.2.0)
+# Antigravity 全域汉化、13 套皮肤与效率增强完全体 (v2.3.0)
 
 <p align="center">
-  <strong>面向 Google Antigravity 2.0（完美支持 Windows 10 / Windows 11 / macOS / Linux）的零改包全域汉化、12 套秒切皮肤、原习惯清脆字体与圆环配额遥测一体化方案</strong>
+  <strong>面向 Google Antigravity 2.0（完美支持 Windows 10 / Windows 11 / macOS / Linux）的零改包全域汉化、13 套秒切皮肤、原习惯清脆字体与圆环配额遥测一体化方案</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.2.0-D97757?style=flat-square" alt="Version v2.2.0" />
-  <img src="https://img.shields.io/badge/Core-chuanban_v6.1.3-3D6470?style=flat-square" alt="chuanban v6.1.3" />
-  <img src="https://img.shields.io/badge/Antigravity-2.36.0%2B-B43E18?style=flat-square" alt="Antigravity 2.36.0+" />
-  <img src="https://img.shields.io/badge/i18n_Dictionary-4076_Entries-2E6B9E?style=flat-square" alt="4076 Entries" />
-  <img src="https://img.shields.io/badge/Skins-12_Bundled-2E7D32?style=flat-square" alt="12 Skins" />
+  <img src="https://img.shields.io/badge/Version-v2.3.0-D97757?style=flat-square" alt="Version v2.3.0" />
+  <img src="https://img.shields.io/badge/Core-chuanban_v6.2.2-3D6470?style=flat-square" alt="chuanban v6.2.2" />
+  <img src="https://img.shields.io/badge/Antigravity-2.37.0%2B-B43E18?style=flat-square" alt="Antigravity 2.37.0+" />
+  <img src="https://img.shields.io/badge/i18n_Dictionary-4197_Entries-2E6B9E?style=flat-square" alt="4197 Entries" />
+  <img src="https://img.shields.io/badge/Skins-13_Bundled-2E7D32?style=flat-square" alt="12 Skins" />
   <img src="https://img.shields.io/badge/Platform-Win10_%7C_Win11_%7C_macOS_%7C_Linux-555555?style=flat-square" alt="Platform" />
 </p>
 
@@ -25,7 +25,7 @@
 > 请帮我克隆 `https://github.com/joker124zx/antigravity-full-zh-theme-skill.git`，先完整阅读仓库根目录的 `SKILL.md`，然后严格按以下五步帮我全量安装：
 > 1. 运行 `node install.mjs doctor` 检查 Node 版本（需 `>= 22.13.0`）与字体安装情况。
 > 2. 若 `fonts.allRequiredInstalled` 为 `false`（或存在未注册字体警告），执行 `node install.mjs install-fonts --auto-download` 自动下载并注册更纱黑体与 Anthropic 字体；如果国内终端下载较慢或超时，不要卡死重试，请发给我飞书国内免代理字体下载链接 `https://www.feishu.cn/wiki/V2lbwB8ykiLLXrkzY41cXjQ1nXc` 让我用浏览器下载到同一目录后再执行 `node install.mjs install-fonts --from "<下载目录>"`。
-> 3. 运行 `node install.mjs install` 一键部署全部 4,076 条汉化、12 套离线皮肤、原习惯字体、圆环配额卡片与侧边栏增强（即使本机以前装过旧版也会自动备份并完整升级）。
+> 3. 运行 `node install.mjs install` 一键部署全部 4,197 条汉化、13 套离线皮肤、原习惯字体、圆环配额卡片与侧边栏增强（即使本机以前装过旧版也会自动备份并完整升级）。
 > 4. 检查输出中的 `cdpStatus`：若为 `"missing_opt_in_flag"` 或刚新装完字体，如果你正在 Antigravity 内部对话请勿强退会话，直接提示我手动关闭重开一次 Antigravity；若在外部独立终端且客户端空闲，直接运行 `node install.mjs relaunch`。
 > 5. 窗口重开后运行 `node install.mjs verify`，确认 `"ok": true` 且 `dictCount >= 4000` 即完成验收。
 
@@ -38,7 +38,7 @@ cd antigravity-full-zh-theme-skill
 # 1. 自动下载并写入 Windows 字体注册表（新电脑必跑一次！）
 node install.mjs install-fonts --auto-download
 
-# 2. 全量安装汉化、12 套皮肤、圆环卡片与开机自启守护服务
+# 2. 全量安装汉化、13 套皮肤、圆环卡片与开机自启守护服务
 node install.mjs install
 
 # 3. 关闭并重新打开一次 Antigravity 客户端（或在外部终端执行下面这行自动重拉）
@@ -52,11 +52,11 @@ node install.mjs relaunch
 
 ## ✨ 开箱即享的 8 大核心能力（一项不少）
 
-1. **🇨🇳 4,076 条全域深度汉化 + `[ EN | 中文 ]` 零重刷秒切**：
-   - 完整覆盖 `Antigravity 2.36.0+` 主界面、设置中心、原生右键菜单、`/` 斜杠命令、`Swarm` 蜂群协作看板（零闪烁护盾）、**90+ 插件市场卡片**以及本地已装 `SKILL.md / plugin.json / sidecar.json` 自动汉化。
-2. **🎨 离线内置 12 套全风格皮肤（零修改 `app.asar` · 0.05 秒无感热切）**：
+1. **🇨🇳 4,197 条全域深度汉化 + `[ EN | 中文 ]` 零重刷秒切**：
+   - 完整覆盖 `Antigravity 2.37.0+` 主界面、设置中心、原生右键菜单、`/` 斜杠命令、`Swarm` 蜂群协作看板（零闪烁护盾）、**90+ 插件市场卡片**以及本地已装 `SKILL.md / plugin.json / sidecar.json` 自动汉化。
+2. **🎨 离线内置 13 套全风格皮肤（零修改 `app.asar` · 0.05 秒无感热切）**：
    - 打开 **「系统设置 → 常规 → 外观」** 即可同屏秒切：
-     - **船板 7 套雅致主题**：`✳️ Absolutely！（Claude 暖白）` · `MO 莫兰迪` · `🌱 草墨石砚` · `🌲 幽林深色` · `📖 暖纸深色` · `🌙 深海暗色` · `A 官方原版`（支持跟随系统日夜自由配对）；
+     - **船板 8 套雅致主题**：`✳️ Absolutely！（Claude 暖白）` · `MO 莫兰迪` · `🌱 草墨石砚` · `🌲 幽林深色` · `📖 暖纸深色` · `🌙 深海暗色` · `A 官方原版`（支持跟随系统日夜自由配对）；
      - **内置 AreSet 5 套创意皮肤**：`🎭 P5怪盗波普` · `🍵 抹茶日记手账` · `✒️ 漫画粉印手绘` · `👾 8-Bit复古像素` · `🔮 液态玻璃拟态`（已离线内置于 `themes/areset/`，无需额外下载）。
 3. **🔤 三档「字体习惯」独立开关（默认锁定清脆原习惯字体）**：
    - 在「系统设置 → 外观」直接切换 **`[ ★ 原习惯字体 | v6 书卷衬线 | 跟随皮肤 ]`**；默认锁定清脆零晕墨的 `更纱黑体 UI SC + Georgia / 等距更纱 Slab`，切到 `👾 8-Bit像素` 想看点阵像素字时点「跟随皮肤」即可释放。
@@ -76,6 +76,6 @@ node install.mjs relaunch
 ## 🙏 开源致谢与许可 (Credits & License)
 
 本项目基于 **MIT License** 开源，谨向以下优秀开源项目作者致谢：
-- 底层零改包热注入内核、7 套书卷/矿物/草木皮肤与 Token 统计大盘源自 [**@Anarcadia (忒修斯的船板) / chuanban-antigravity-theme-patch (v6.1.3)**](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)
+- 底层零改包热注入内核、8 套书卷/矿物/草木皮肤与 Token 统计大盘源自 [**@Anarcadia (忒修斯的船板) / chuanban-antigravity-theme-patch (v6.2.2)**](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)
 - 内置 5 套创意主题样式（`phantom / matcha / doodle / pixel / glass`）源自 [**@AreSet01 / antigravity-theme**](https://github.com/AreSet01/antigravity-theme)（像素字体为 OFL-1.1 协议 Fusion Pixel）
 - 侧边栏最近任务时间分组与折叠项目状态角标模块源自 [**@wysxxx / antigravity-sidebar-enhance**](https://github.com/wysxxx/antigravity-sidebar-enhance)

@@ -626,23 +626,24 @@ html[data-ag-font-pref="classic"] body[data-agy-font="google-sans"] {
   text-shadow: none !important;
 }
 
-html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .select-text,
-html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .prose,
-html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .markdown,
-html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .select-text :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, strong, em, span, div) {
+html[data-ag-font-pref="classic"] :is([data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="autoscroll-viewport"] .select-text, [data-testid="autoscroll-viewport"] .prose, [data-testid="autoscroll-viewport"] .markdown, [data-testid="autoscroll-viewport"] article),
+html[data-ag-font-pref="classic"] :is([data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [data-testid="autoscroll-viewport"] .select-text, [data-testid="autoscroll-viewport"] .prose, [data-testid="autoscroll-viewport"] .markdown, [data-testid="autoscroll-viewport"] article) :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, strong, b, em, i, span, div) {
   font-family: Georgia, 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', 'Microsoft YaHei', sans-serif !important;
+  font-variation-settings: normal !important;
   text-shadow: none !important;
   letter-spacing: normal !important;
 }
 
-html[data-ag-font-pref="classic"] [data-testid="autoscroll-viewport"] .select-text :is(code, pre, pre *, kbd, samp, .font-mono, .inline-pill, .inline-pill *) {
+html[data-ag-font-pref="classic"] :is([data-markdown-root], [data-testid="autoscroll-viewport"] .select-text) :is(code, pre, pre *, kbd, samp, .font-mono, .inline-pill, .inline-pill *) {
   font-family: 'Anthropic Mono', 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', Consolas, monospace !important;
+  font-variation-settings: normal !important;
 }
 
 html[data-ag-font-pref="classic"] div[contenteditable="true"],
 html[data-ag-font-pref="classic"] textarea,
 html[data-ag-font-pref="classic"] div[contenteditable="true"] :is(p, span, div) {
   font-family: 'Sarasa Mono Slab SC', '等距更纱黑体 Slab SC', 'Anthropic Mono', ui-monospace, monospace !important;
+  font-variation-settings: normal !important;
 }
 
 /* ============================================================================

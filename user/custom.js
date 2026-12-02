@@ -544,7 +544,7 @@
       .replace(/[`*_#>~"]/g, '')
       .trim();
 
-    // 若用户输入的是本地文件路径（如 D:\真牛奖_找回重建\真牛奖\辩题\赛制介绍121903.mp4），提取路径中有意义的中文词段
+    // 若用户输入的是本地文件路径（如 D:\项目归档\方案介绍.mp4），提取路径中有意义的中文词段
     if (/^[A-Za-z]:[\\/]/.test(cleaned) && RE_HAS_CJK.test(cleaned)) {
       const parts = cleaned
         .replace(/^[A-Za-z]:[\\/]+/, '')
@@ -1699,7 +1699,7 @@
 
         const fontOpts = [
           { id: 'classic', label: '★ 原习惯字体', tip: '使用升级前的更纱黑体 UI + Georgia / 等距更纱 Slab 正文（清脆零晕墨）' },
-          { id: 'serif', label: 'v6 书卷衬线', tip: '使用船板 v6.1.0 的 Google Sans Flex + Anthropic Serif 书卷排版' },
+          { id: 'serif', label: 'v6 书卷衬线', tip: '使用船板 v6.2.2 的 Google Sans Flex + Anthropic Serif 书卷排版' },
           { id: 'skin', label: '跟随皮肤', tip: '释放草墨无衬线或 AreSet 皮肤自带的 Fusion Pixel 中文点阵像素字体' }
         ];
         for (const opt of fontOpts) {

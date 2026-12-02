@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const overridePath = path.resolve(__dirname, '../user/i18n.override.json');
+const OFFICIAL_SKIP_DIRS = new Set(['chuanban-antigravity-themes', 'chuanban-token-analytics', '.git', 'node_modules']);
 
 export function localizeAllLocalSkills(customOverridePath = overridePath, quiet = false) {
   if (!fs.existsSync(customOverridePath)) {
@@ -23,12 +24,14 @@ export function localizeAllLocalSkills(customOverridePath = overridePath, quiet 
   const roots = [
     path.join(home, '.gemini', 'antigravity', 'builtin'),
     path.join(home, '.gemini', 'config', 'skills'),
-    path.join(home, '.gemini', 'config', 'plugins')
+    path.join(home, '.gemini', 'config', 'plugins'),
+    path.join(home, '.agents', 'skills')
   ];
 
   function walk(dir, out = []) {
     if (!fs.existsSync(dir)) return out;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (OFFICIAL_SKIP_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full, out);
       else if (entry.name === 'SKILL.md' || entry.name === 'plugin.json' || entry.name === 'sidecar.json') out.push(full);
@@ -107,8 +110,6 @@ export function localizeAllLocalSkills(customOverridePath = overridePath, quiet 
         const m = raw.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
         if (!m) continue;
         let fmBody = m[2];
-        if (/[\u4e00-\u9fa5]/.test(fmBody)) continue; // Already localized
-
         let changed = false;
 
         // Case 1: Folded / block description (`description: >-` or `description: |`)
@@ -117,10 +118,10 @@ export function localizeAllLocalSkills(customOverridePath = overridePath, quiet 
         if (fmMatch) {
           const joined = fmMatch[1]
             .split(/\r?\n/)
-            .map(l => l.trim())
+            .map((l) => l.trim())
             .filter(Boolean)
             .join(' ');
-          if (dict[joined]) {
+          if (dict[joined] && dict[joined] !== joined) {
             fmBody = fmBody.replace(fmMatch[0], `description: ${JSON.stringify(dict[joined])}\n`);
             changed = true;
           }
@@ -134,10 +135,10 @@ export function localizeAllLocalSkills(customOverridePath = overridePath, quiet 
             const firstLine = pmMatch[1].trim();
             const restLines = pmMatch[2]
               .split(/\r?\n/)
-              .map(l => l.trim())
+              .map((l) => l.trim())
               .filter(Boolean);
             const joined = [firstLine, ...restLines].join(' ');
-            if (dict[joined]) {
+            if (dict[joined] && dict[joined] !== joined) {
               const hasTrailingNl = /\r?\n$/.test(pmMatch[0]);
               fmBody = fmBody.replace(pmMatch[0], `description: ${JSON.stringify(dict[joined])}${hasTrailingNl ? '\n' : ''}`);
               changed = true;
@@ -153,8 +154,13 @@ export function localizeAllLocalSkills(customOverridePath = overridePath, quiet 
             let val = sm[1].trim();
             if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
               val = val.slice(1, -1);
+              if (sm[1].trim().startsWith('"')) {
+                try {
+                  val = JSON.parse(sm[1].trim());
+                } catch {}
+              }
             }
-            if (dict[val]) {
+            if (dict[val] && dict[val] !== val) {
               fmBody = fmBody.replace(sm[0], `description: ${JSON.stringify(dict[val])}`);
               changed = true;
             }

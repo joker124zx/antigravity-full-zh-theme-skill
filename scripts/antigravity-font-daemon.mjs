@@ -2,7 +2,7 @@
 /**
  * Antigravity Enhanced Daemon Wrapper (Win10 / Win11 / macOS / Linux Compatible)
  * - Short-lived CLI passthrough (--keep-alive / --once / --cleanup-only / --safe-mode -> 0ms direct delegate to core/daemon.mjs)
- * - Built-in SKILL.md / plugin.json / sidecar.json auto-localizer
+ * - Built-in SKILL.md / plugin.json / sidecar.json auto-localizer (builtin + config/skills + config/plugins + ~/.agents/skills)
  * - Third-party plugin:// Sidecar iframe i18n injector
  * - Zero-ASAR AreSet01 5 creative skins (phantom / matcha / doodle / pixel / glass) CDP live bridge
  * - Optional local 127.0.0.1:7890 proxy guard on Windows
@@ -30,11 +30,14 @@ const THEME_PATCH_ROOT = path.join(HOME, '.gemini', 'antigravity', 'theme-patch'
 const CORE_DAEMON_PATH = path.join(THEME_PATCH_ROOT, 'core', 'daemon.mjs');
 const CORE_DAEMON_URL = pathToFileURL(CORE_DAEMON_PATH).href;
 
-// Fast-path: immediately delegate CLI one-shot / keep-alive probes without starting extra timers or sockets
+// Fast-path: skip long-lived bridges only for one-shot / cleanup / safe-mode invocations.
+// Note: `--keep-alive` exits synchronously inside core/daemon.mjs if already running, or stays alive as the main daemon if not!
 const CLI_ARGS = process.argv.slice(2);
 const IS_SHORT_LIVED_CLI = CLI_ARGS.some(
-  (a) => a === '--keep-alive' || a === '--once' || a === '--cleanup-only' || a === '--safe-mode'
+  (a) => a === '--once' || a === '--cleanup-only' || a === '--safe-mode'
 );
+
+await import(CORE_DAEMON_URL);
 
 if (!IS_SHORT_LIVED_CLI) {
   const IS_WIN = process.platform === 'win32';
@@ -44,6 +47,8 @@ if (!IS_SHORT_LIVED_CLI) {
   const LAUNCHER_SCRIPT = path.join(HOME, '.gemini', 'antigravity', 'scripts', 'launch_antigravity_auto.ps1');
   const ANTIGRAVITY_EXE = path.join(LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe');
   const ANTIGRAVITY_ASAR = path.join(LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'app.asar');
+  const USER_I18N_PATH = path.join(THEME_PATCH_ROOT, 'user', 'i18n.override.json');
+  const CORE_I18N_PATH = path.join(THEME_PATCH_ROOT, 'core', 'i18n.json');
   const DEVTOOLS_PORT_FILE = IS_WIN
     ? path.join(APPDATA, 'Antigravity', 'DevToolsActivePort')
     : process.platform === 'darwin'
@@ -81,16 +86,22 @@ if (!IS_SHORT_LIVED_CLI) {
     });
   }
 
-  // 1. Dynamic safe loader for localize-local-skills.mjs (never crashes if absent)
+  // 1. Dynamic safe loader for localize-local-skills.mjs (tracks app binary + i18n.override.json + skill roots)
   let lastAppPkgSig = '';
   async function ensureLocalSkillsLocalized(force = false) {
     let curSig = 'none';
     try {
       const bin = IS_WIN && fs.existsSync(ANTIGRAVITY_ASAR) ? ANTIGRAVITY_ASAR : IS_WIN && fs.existsSync(ANTIGRAVITY_EXE) ? ANTIGRAVITY_EXE : '';
-      if (bin) {
-        const st = fs.statSync(bin);
-        curSig = `${st.mtimeMs}:${st.size}`;
-      }
+      const binSt = bin ? fs.statSync(bin) : { mtimeMs: 0, size: 0 };
+      const i18nSt = fs.existsSync(USER_I18N_PATH) ? fs.statSync(USER_I18N_PATH) : { mtimeMs: 0, size: 0 };
+      const dirMtimes = [
+        path.join(HOME, '.gemini', 'config', 'skills'),
+        path.join(HOME, '.gemini', 'config', 'plugins'),
+        path.join(HOME, '.agents', 'skills')
+      ]
+        .map((d) => (fs.existsSync(d) ? Math.round(fs.statSync(d).mtimeMs) : 0))
+        .join(',');
+      curSig = `${binSt.mtimeMs}:${binSt.size}|${i18nSt.mtimeMs}:${i18nSt.size}|${dirMtimes}`;
     } catch {}
     if (!force && lastAppPkgSig && curSig === lastAppPkgSig) return;
     lastAppPkgSig = curSig;
@@ -98,7 +109,7 @@ if (!IS_SHORT_LIVED_CLI) {
     try {
       const locScript = path.join(THEME_PATCH_ROOT, 'scripts', 'localize-local-skills.mjs');
       if (fs.existsSync(locScript)) {
-        const mod = await import(pathToFileURL(locScript).href).catch(() => null);
+        const mod = await import(`${pathToFileURL(locScript).href}?t=${Date.now()}`).catch(() => null);
         if (mod && typeof mod.localizeAllLocalSkills === 'function') {
           const count = mod.localizeAllLocalSkills(undefined, true);
           if (count > 0) {
@@ -154,9 +165,7 @@ if (!IS_SHORT_LIVED_CLI) {
     }
   }
 
-  // 3. Third-party plugin:// Sidecar Iframe I18n Injector (excludes swarm-- handled natively by core v6.1.3)
-  const CORE_I18N_PATH = path.join(THEME_PATCH_ROOT, 'core', 'i18n.json');
-  const USER_I18N_PATH = path.join(THEME_PATCH_ROOT, 'user', 'i18n.override.json');
+  // 3. Third-party plugin:// Sidecar Iframe I18n Injector (excludes swarm-- & chuanban-token-analytics handled natively by core v6.2.2)
   const attachedSidecars = new Map();
   let sidecarDictSig = '';
   let cachedSidecarPayload = '';
@@ -241,7 +250,15 @@ if (!IS_SHORT_LIVED_CLI) {
       for (const t of targets) {
         if (t.type !== 'iframe' || !t.webSocketDebuggerUrl) continue;
         const url = String(t.url || '');
-        if (!url.startsWith('plugin://') || url.includes('swarm--') || url.includes('folder-helper') || url.includes('agy-dart')) continue;
+        if (
+          !url.startsWith('plugin://') ||
+          url.includes('swarm--') ||
+          url.includes('chuanban-token-analytics') ||
+          url.includes('folder-helper') ||
+          url.includes('agy-dart')
+        ) {
+          continue;
+        }
         liveIds.add(t.id);
         if (attachedSidecars.get(t.id) === sig) continue;
 
@@ -492,5 +509,3 @@ if (!IS_SHORT_LIVED_CLI) {
   setInterval(syncSidecarIframes, 4000).unref();
   setInterval(syncAresetPageBridges, 3000).unref();
 }
-
-await import(CORE_DAEMON_URL);
