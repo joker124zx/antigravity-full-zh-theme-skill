@@ -1877,15 +1877,32 @@ function inspectWindowsKeepAliveTask(targetDir) {
     }
     const info = JSON.parse(String(infoRes.stdout || '').trim());
     if (!info.registered) {
+      let watchdogPid = null;
+      try {
+        const wdRes = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            "Get-CimInstance Win32_Process -Filter \"Name='wscript.exe'\" | Where-Object { $_.CommandLine -match 'AntigravityThemeWatchdog\\.vbs' } | Select-Object -First 1 -ExpandProperty ProcessId"
+          ],
+          { encoding: 'utf8', windowsHide: true, timeout: 4000 }
+        );
+        const p = parseInt(String(wdRes.stdout || '').trim(), 10);
+        if (Number.isFinite(p) && p > 0) watchdogPid = p;
+      } catch {}
       return {
-        registered: false,
-        taskEnabled: false,
+        registered: Boolean(watchdogPid),
+        mode: watchdogPid ? 'wmi-vbs-watchdog' : 'none',
+        watchdogPid,
+        taskEnabled: Boolean(watchdogPid),
         nextRunTime: null,
         lastRunTime: null,
         lastTaskResult: null,
-        hasTimedRepetition: false,
+        hasTimedRepetition: Boolean(watchdogPid),
         legacyLogonOnlyRepetition: false,
-        warning: '未找到 AntigravityThemeDaemon 计划任务，daemon 意外退出后不会被自动拉起'
+        warning: watchdogPid ? null : '未找到 AntigravityThemeDaemon 计划任务或 VBS 保活守护，daemon 意外退出后不会被自动拉起'
       };
     }
 
@@ -2546,6 +2563,20 @@ function sendCooperativeStop(pidPath, pid, waitMs = 1200) {
 }
 
 function stopRunningDaemonProcesses() {
+  if (process.platform === 'win32') {
+    try {
+      spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "Get-CimInstance Win32_Process -Filter \"Name='wscript.exe'\" | Where-Object { $_.CommandLine -match 'AntigravityThemeWatchdog\\.vbs' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        ],
+        { stdio: 'ignore', windowsHide: true, timeout: 4000 }
+      );
+    } catch {}
+  }
   const tmpDir = os.tmpdir();
   const stopped = [];
   try {
@@ -2779,11 +2810,43 @@ WantedBy=default.target
     const startupDir = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
     const vbsFile = path.join(startupDir, 'AntigravityThemeDaemon.vbs');
     const localVbsFile = path.join(targetDir, 'AntigravityThemeDaemon.vbs');
-    // 传入 --keep-alive：PT1M 周期保活探测到健康守护仍在运行时直接静默退出（不强杀清缓存），仅在进程意外退出/被误杀后 60 秒内自动复活
+    const localWatchdogVbsFile = path.join(targetDir, 'AntigravityThemeWatchdog.vbs');
+    // 传入 --keep-alive：周期保活探测到健康守护仍在运行时直接静默退出（不强杀清缓存），仅在进程意外退出/被误杀后自动复活
     const cmd = `""${process.execPath}"" --disable-warning=ExperimentalWarning ""${wrapperDaemon}"" --keep-alive`;
-    const vbsContent = `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${cmd}", 0, False\r\n`;
+    const watchdogCmd = `wscript.exe //B //NoLogo ""${localWatchdogVbsFile}""`;
+    const vbsContent = [
+      '\uFEFFSet WshShell = CreateObject("WScript.Shell")',
+      `WshShell.Run "${cmd}", 0, False`,
+      `WshShell.Run "${watchdogCmd}", 0, False`,
+      ''
+    ].join('\r\n');
+    const watchdogVbsContent = [
+      '\uFEFFOption Explicit',
+      'On Error Resume Next',
+      'Dim wmi, procs, myCount, wsh',
+      'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+      'If Err.Number <> 0 Then WScript.Quit 0',
+      'Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name=\'wscript.exe\' AND CommandLine LIKE \'%AntigravityThemeWatchdog.vbs%\'")',
+      'myCount = 0',
+      'If Not (procs Is Nothing) Then myCount = procs.Count',
+      'If myCount > 1 Then WScript.Quit 0',
+      'Set wsh = CreateObject("WScript.Shell")',
+      'Do',
+      '  Err.Clear',
+      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name=\'node.exe\' AND (CommandLine LIKE \'%antigravity-font-daemon.mjs%\' OR CommandLine LIKE \'%theme-patch%daemon.mjs%\')")',
+      '  If Err.Number = 0 Then',
+      '    If procs.Count = 0 Then',
+      `      wsh.Run "${cmd}", 0, False`,
+      '    End If',
+      '  End If',
+      '  Set procs = Nothing',
+      '  WScript.Sleep 20000',
+      'Loop',
+      ''
+    ].join('\r\n');
     try {
-      // 使用 UTF-16LE (带 BOM) 写入本地启动跳板 VBS，彻底兼容 Windows 中文用户名路径 (wscript.exe 原生支持 UTF-16LE)
+      // 使用 UTF-16LE (带 BOM) 写入本地启动跳板与 20s 纯 COM 保活守护 VBS，彻底兼容中文路径与无 schtasks 权限账号
+      fs.writeFileSync(localWatchdogVbsFile, watchdogVbsContent, 'utf16le');
       fs.writeFileSync(localVbsFile, vbsContent, 'utf16le');
     } catch {}
 
@@ -2998,20 +3061,48 @@ WantedBy=default.target
       } catch {}
     }
 
-    // 若计划任务未能即时拉起后台进程，回退到 detached spawn 直接拉起
+    // 若计划任务未能即时拉起后台进程（如 UAC 过滤版内置 Administrator 拒绝创建 schtasks），
+    // 优先通过 WMI Win32_Process.Create 独立拉起 AntigravityThemeDaemon.vbs，彻底脱离 CLI / 沙箱 Job Object（切账号重启后端绝不连带掉线）
     let spawnedPid = null;
     if (!scheduledTaskStarted) {
       try {
-        // 固定工作目录为用户主目录，避免后台进程继承调用方终端的 CWD 导致该目录被占用无法删除
-        const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', wrapperDaemon], {
-          cwd: os.homedir(),
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true
-        });
-        child.unref();
-        spawnedPid = child.pid || null;
+        const escapedVbs = localVbsFile.replace(/'/g, "''");
+        const wmiRes = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'wscript.exe //B //NoLogo "${escapedVbs}"' }; if ($r -and $r.ReturnValue -eq 0) { $r.ProcessId }`
+          ],
+          { encoding: 'utf8', windowsHide: true, timeout: 6000 }
+        );
+        const wpid = parseInt(String(wmiRes.stdout || '').trim(), 10);
+        if (Number.isFinite(wpid) && wpid > 0) {
+          spawnedPid = wpid;
+          for (let i = 0; i < 15; i++) {
+            sleepSync(100);
+            const hasLivePid = fs.readdirSync(os.tmpdir()).some((f) => {
+              if (!f.startsWith('ag-theme-daemon-') || !f.endsWith('.pid')) return false;
+              const parsed = parsePidFile(path.join(os.tmpdir(), f));
+              return !parsed.stopRequested && parsed.pid > 0;
+            });
+            if (hasLivePid) break;
+          }
+        }
       } catch {}
+      if (!spawnedPid) {
+        try {
+          const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', wrapperDaemon], {
+            cwd: os.homedir(),
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true
+          });
+          child.unref();
+          spawnedPid = child.pid || null;
+        } catch {}
+      }
     }
     return {
       platform: 'win32',
