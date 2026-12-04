@@ -120,48 +120,153 @@ if (!IS_SHORT_LIVED_CLI) {
     } catch {}
   }
 
-  // 2. Optional Windows 7890 Proxy Guard (only activates if 127.0.0.1:7890 is actively listening & bare process lacks CDP)
+  // 2. Windows Post-Update Shortcut Self-Healer + 1.5s Fast Proxy+CDP Relay Guard
+  let lastHealedExeSig = '';
+  let isHealingWinShortcuts = false;
+  function healWinProxyShortcutsIfUpdated(curExeSig) {
+    if (!IS_WIN || isHealingWinShortcuts || !fs.existsSync(LAUNCHER_SCRIPT) || !fs.existsSync(ANTIGRAVITY_EXE) || !fs.existsSync(POWERSHELL_EXE)) return;
+    if (curExeSig && curExeSig === lastHealedExeSig) return;
+    isHealingWinShortcuts = true;
+    const escLauncher = LAUNCHER_SCRIPT.replace(/'/g, "''");
+    const escExe = ANTIGRAVITY_EXE.replace(/'/g, "''");
+    const escHome = HOME.replace(/'/g, "''");
+    const psHeal = [
+      `$ErrorActionPreference = 'SilentlyContinue'`,
+      `$wsh = New-Object -ComObject WScript.Shell`,
+      `$dirs = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'), (Join-Path $env:APPDATA 'Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }`,
+      `foreach ($d in $dirs) {`,
+      `  Get-ChildItem -LiteralPath $d -Filter '*Antigravity*.lnk' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Debug-Chrome|Insiders' } | ForEach-Object {`,
+      `    $sc = $wsh.CreateShortcut($_.FullName)`,
+      `    $leaf = [IO.Path]::GetFileName([string]$sc.TargetPath)`,
+      `    if ($leaf -ieq 'Antigravity.exe' -or ([string]$sc.Arguments -match 'launch_antigravity_auto\\.ps1')) {`,
+      `      $wantArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + '${escLauncher}' + '"'`,
+      `      if ($sc.TargetPath -notmatch 'powershell\\.exe$' -or $sc.Arguments -ne $wantArgs) {`,
+      `        $sc.TargetPath = $PSHome + '\\powershell.exe'`,
+      `        $sc.Arguments = $wantArgs`,
+      `        $sc.WorkingDirectory = '${escHome}'`,
+      `        $sc.IconLocation = '${escExe},0'`,
+      `        $sc.Save()`,
+      `      }`,
+      `    }`,
+      `  }`,
+      `}`
+    ].join('\n');
+    execFile(
+      POWERSHELL_EXE,
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psHeal],
+      { windowsHide: true, timeout: 10000 },
+      (err) => {
+        isHealingWinShortcuts = false;
+        if (!err && curExeSig) lastHealedExeSig = curExeSig;
+      }
+    );
+  }
+
   let isCheckingWinProc = false;
   let lastRelaunchTs = 0;
+  let verifiedSessionSig = '';
+  const exemptedPids = new Set();
+
   async function ensureWinProxiedProcessIfNeeded() {
     if (!IS_WIN || isCheckingWinProc || !fs.existsSync(LAUNCHER_SCRIPT) || !fs.existsSync(POWERSHELL_EXE)) return;
-    if (Date.now() - lastRelaunchTs < 30000) return;
 
-    const portInfo = getPortFileInfo();
-    if (portInfo && (await isTcpListening('127.0.0.1', portInfo.port, 300))) {
-      return; // CDP is already alive — 0 PowerShell spawns
+    let exeSig = '';
+    try {
+      if (fs.existsSync(ANTIGRAVITY_EXE)) {
+        const st = fs.statSync(ANTIGRAVITY_EXE);
+        exeSig = `${Math.round(st.mtimeMs)}:${st.size}`;
+      }
+    } catch {}
+
+    if (exeSig && exeSig !== lastHealedExeSig) {
+      healWinProxyShortcutsIfUpdated(exeSig);
     }
 
-    const proxy7890Up = await isTcpListening('127.0.0.1', 7890, 300);
-    if (!proxy7890Up) return; // Let core/daemon.mjs native M2 handle non-7890 / Win10 standard machines cleanly
+    if (Date.now() - lastRelaunchTs < 18000) return;
+
+    const portInfo = getPortFileInfo();
+    const cdpUp = portInfo ? await isTcpListening('127.0.0.1', portInfo.port, 200) : false;
+    const candidateSig = cdpUp && portInfo ? `${exeSig}|${portInfo.sig}` : '';
+
+    // Fast-path: 0 PowerShell spawns and 0.00% CPU once current running session is verified (both CDP + 7890 proxy)
+    if (candidateSig && candidateSig === verifiedSessionSig) {
+      return;
+    }
+
+    const proxy7890Up = await isTcpListening('127.0.0.1', 7890, 200);
+    if (!proxy7890Up && cdpUp) {
+      if (candidateSig) verifiedSessionSig = candidateSig;
+      return;
+    }
 
     isCheckingWinProc = true;
     try {
-      const psCheck = `Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch '--uninstall' -and $_.CommandLine -notmatch 'sidecars/' -and $_.CommandLine -notmatch 'sidecar_sdk' } | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
+      const psCheck = [
+        `$upd = Get-Process -Name 'AntigravitySetup*','_iu*' -ErrorAction SilentlyContinue`,
+        `if ($upd) { Write-Output '{"updating":true}'; exit 0 }`,
+        `$now = Get-Date`,
+        `$list = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch '--uninstall' -and $_.CommandLine -notmatch 'sidecars/' -and $_.CommandLine -notmatch 'sidecar_sdk' } | ForEach-Object {`,
+        `  $age = if ($_.CreationDate) { [math]::Round(($now - $_.CreationDate).TotalSeconds, 1) } else { 0 }`,
+        `  [pscustomobject]@{ ProcessId = $_.ProcessId; CommandLine = $_.CommandLine; AgeSec = $age }`,
+        `})`,
+        `@{ updating = $false; procs = $list } | ConvertTo-Json -Compress -Depth 3`
+      ].join('\n');
+
       execFile(
         POWERSHELL_EXE,
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCheck],
-        { windowsHide: true, timeout: 8000 },
+        { windowsHide: true, timeout: 6000 },
         (err, stdout) => {
+          isCheckingWinProc = false;
           if (err || !stdout || !stdout.trim()) return;
           try {
             const parsed = JSON.parse(stdout.trim());
-            const list = (Array.isArray(parsed) ? parsed : [parsed]).filter((p) => p && p.ProcessId && typeof p.CommandLine === 'string');
+            if (parsed.updating) return;
+            const rawList = Array.isArray(parsed.procs) ? parsed.procs : parsed.procs ? [parsed.procs] : [];
+            const list = rawList.filter((p) => p && p.ProcessId && typeof p.CommandLine === 'string');
             if (!list.length) return;
-            const bare = list.filter((p) => !p.CommandLine.includes('--remote-debugging-port'));
-            if (bare.length > 0 && bare.length === list.length) {
+
+            const needFix = list.filter((p) => {
+              if (exemptedPids.has(Number(p.ProcessId))) return false;
+              const hasCdp = p.CommandLine.includes('--remote-debugging-port');
+              const hasProxy = p.CommandLine.includes('--proxy-server=');
+              return !hasCdp || (proxy7890Up && !hasProxy);
+            });
+
+            if (needFix.length === 0) {
+              if (candidateSig) verifiedSessionSig = candidateSig;
+              return;
+            }
+
+            // Protect long-running active sessions (>45s uptime): never kill if user is already working
+            const freshTargets = needFix.filter((p) => Number(p.AgeSec || 0) <= 45);
+            for (const old of needFix) {
+              if (Number(old.AgeSec || 0) > 45) exemptedPids.add(Number(old.ProcessId));
+            }
+            if (freshTargets.length > 0 && freshTargets.length === list.length) {
               lastRelaunchTs = Date.now();
-              const pids = bare.map((p) => Number(p.ProcessId)).filter(Boolean);
-              const relaunchCmd = `Stop-Process -Id ${pids.join(',')} -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 900; & '${LAUNCHER_SCRIPT.replace(/'/g, "''")}'`;
-              execFile(POWERSHELL_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', relaunchCmd], { windowsHide: true, timeout: 15000 }, () => {});
+              verifiedSessionSig = '';
+              const pids = freshTargets.map((p) => Number(p.ProcessId)).filter(Boolean);
+              const relaunchCmd = [
+                `foreach ($id in @(${pids.join(',')})) {`,
+                `  $gp = Get-Process -Id $id -ErrorAction SilentlyContinue`,
+                `  if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(900)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }`,
+                `}`,
+                `Start-Sleep -Milliseconds 350`,
+                `& '${LAUNCHER_SCRIPT.replace(/'/g, "''")}'`
+              ].join('; ');
+              execFile(
+                POWERSHELL_EXE,
+                ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', relaunchCmd],
+                { windowsHide: true, timeout: 15000 },
+                () => {}
+              );
             }
           } catch {}
         }
       );
-    } finally {
-      setTimeout(() => {
-        isCheckingWinProc = false;
-      }, 2000);
+    } catch {
+      isCheckingWinProc = false;
     }
   }
 
@@ -505,7 +610,7 @@ if (!IS_SHORT_LIVED_CLI) {
   syncAresetPageBridges();
 
   setInterval(() => ensureLocalSkillsLocalized(false), 120000).unref();
-  if (IS_WIN) setInterval(ensureWinProxiedProcessIfNeeded, 8000).unref();
+  if (IS_WIN) setInterval(ensureWinProxiedProcessIfNeeded, 1500).unref();
   setInterval(syncSidecarIframes, 4000).unref();
   setInterval(syncAresetPageBridges, 3000).unref();
 }

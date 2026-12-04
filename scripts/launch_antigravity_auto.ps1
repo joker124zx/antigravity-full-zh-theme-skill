@@ -1,4 +1,8 @@
-param([switch]$CheckNetwork)
+param(
+    [switch]$CheckNetwork,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$PassThruArgs
+)
 
 $AntigravityExe = "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe"
 $DaemonVbs = "$env:USERPROFILE\.gemini\antigravity\theme-patch\AntigravityThemeDaemon.vbs"
@@ -23,35 +27,55 @@ if (Test-Path $DaemonVbs) {
     } catch {}
 }
 
-# Auto-detect whether local proxy (default 127.0.0.1:7890) is listening so Antigravity always launches cleanly
-$ProxyAlive = $false
+# Auto-detect whether local proxy (default 127.0.0.1:7890) is listening; fall back to Windows system proxy if set
+$EffectiveProxy = ''
 try {
     $uri = [System.Uri]$ProxyUrl
     $tcp = New-Object System.Net.Sockets.TcpClient
     $ar = $tcp.BeginConnect($uri.Host, $uri.Port, $null, $null)
-    if ($ar.AsyncWaitHandle.WaitOne(350, $false) -and $tcp.Connected) {
-        $ProxyAlive = $true
+    if ($ar.AsyncWaitHandle.WaitOne(300, $false) -and $tcp.Connected) {
+        $EffectiveProxy = $ProxyUrl
     }
     $tcp.Close()
 } catch {}
 
-if ($ProxyAlive) {
-    $env:HTTP_PROXY = $ProxyUrl
-    $env:HTTPS_PROXY = $ProxyUrl
-    $env:ALL_PROXY = $ProxyUrl
-    $env:http_proxy = $ProxyUrl
-    $env:https_proxy = $ProxyUrl
-    $env:all_proxy = $ProxyUrl
+if (-not $EffectiveProxy) {
+    try {
+        $inet = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction SilentlyContinue
+        if ($inet -and $inet.ProxyEnable -eq 1 -and $inet.ProxyServer) {
+            $rawSrv = [string]$inet.ProxyServer
+            if ($rawSrv -notmatch '://') { $rawSrv = "http://$rawSrv" }
+            $EffectiveProxy = $rawSrv
+        }
+    } catch {}
+}
+
+$CleanExtraArgs = @()
+if ($PassThruArgs) {
+    foreach ($a in $PassThruArgs) {
+        if ($a -and $a -notmatch '^--updated$' -and $a -notmatch '^--remote-debugging-port' -and $a -notmatch '^--proxy-server' -and $a -notmatch '^--proxy-bypass-list') {
+            $CleanExtraArgs += $a
+        }
+    }
+}
+
+if ($EffectiveProxy) {
+    $env:HTTP_PROXY = $EffectiveProxy
+    $env:HTTPS_PROXY = $EffectiveProxy
+    $env:ALL_PROXY = $EffectiveProxy
+    $env:http_proxy = $EffectiveProxy
+    $env:https_proxy = $EffectiveProxy
+    $env:all_proxy = $EffectiveProxy
     $env:NO_PROXY = $Bypass
     $env:no_proxy = $Bypass
 
-    Start-Process -FilePath $AntigravityExe -ArgumentList @(
+    $LaunchArgs = @(
         '--remote-debugging-port=0'
-        "--proxy-server=$ProxyUrl"
+        "--proxy-server=$EffectiveProxy"
         '--proxy-bypass-list=localhost;127.0.0.1;[::1];*.local'
-    )
+    ) + $CleanExtraArgs
+    Start-Process -FilePath $AntigravityExe -ArgumentList $LaunchArgs
 } else {
-    Start-Process -FilePath $AntigravityExe -ArgumentList @(
-        '--remote-debugging-port=0'
-    )
+    $LaunchArgs = @('--remote-debugging-port=0') + $CleanExtraArgs
+    Start-Process -FilePath $AntigravityExe -ArgumentList $LaunchArgs
 }
