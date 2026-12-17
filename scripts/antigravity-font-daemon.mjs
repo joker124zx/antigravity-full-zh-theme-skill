@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Antigravity Enhanced Daemon Wrapper (Win10 / Win11 / macOS / Linux Compatible)
- * - Short-lived CLI passthrough (--keep-alive / --once / --cleanup-only / --safe-mode -> 0ms direct delegate to core/daemon.mjs)
+ * Antigravity Enhanced Daemon Wrapper (v2.4.0 · Win10 / Win11 / macOS / Linux)
+ * - Delegates cleanly to chuanban core/daemon.mjs (supports --keep-alive, --once, --cleanup-only, --safe-mode)
+ * - Zero-Black-Window Windows GUI Launcher (`wscript.exe //B //NoLogo launch_antigravity_auto.vbs`) + 1.5s Post-Update 7890 Proxy+CDP Takeover
+ * - Automatic Upstream Chuanban GitHub / Cloudflare R2 Hot-Sync (`autoSyncUpstreamChuanbanIfAvailable`) + Wrapper Self-Heal Shield
  * - Built-in SKILL.md / plugin.json / sidecar.json auto-localizer (builtin + config/skills + config/plugins + ~/.agents/skills)
  * - Third-party plugin:// Sidecar iframe i18n injector
  * - Zero-ASAR AreSet01 5 creative skins (phantom / matcha / doodle / pixel / glass) CDP live bridge
- * - Optional local 127.0.0.1:7890 proxy guard on Windows
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,12 +27,13 @@ process.on('unhandledRejection', (err) => {
 });
 
 const HOME = os.homedir();
+const SCRIPTS_DIR = path.join(HOME, '.gemini', 'antigravity', 'scripts');
 const THEME_PATCH_ROOT = path.join(HOME, '.gemini', 'antigravity', 'theme-patch');
 const CORE_DAEMON_PATH = path.join(THEME_PATCH_ROOT, 'core', 'daemon.mjs');
 const CORE_DAEMON_URL = pathToFileURL(CORE_DAEMON_PATH).href;
 
 // Fast-path: skip long-lived bridges only for one-shot / cleanup / safe-mode invocations.
-// Note: `--keep-alive` exits synchronously inside core/daemon.mjs if already running, or stays alive as the main daemon if not!
+// (`--keep-alive` exits synchronously inside core/daemon.mjs if already running, or stays alive as the main daemon if not!)
 const CLI_ARGS = process.argv.slice(2);
 const IS_SHORT_LIVED_CLI = CLI_ARGS.some(
   (a) => a === '--once' || a === '--cleanup-only' || a === '--safe-mode'
@@ -43,10 +45,16 @@ if (!IS_SHORT_LIVED_CLI) {
   const IS_WIN = process.platform === 'win32';
   const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
   const LOCALAPPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-  const POWERSHELL_EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-  const LAUNCHER_SCRIPT = path.join(HOME, '.gemini', 'antigravity', 'scripts', 'launch_antigravity_auto.ps1');
+  const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
+  const POWERSHELL_EXE = path.join(SYSTEM_ROOT, 'System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  const WSCRIPT_EXE = path.join(SYSTEM_ROOT, 'System32\\wscript.exe');
+  const LAUNCHER_PS1 = path.join(SCRIPTS_DIR, 'launch_antigravity_auto.ps1');
+  const LAUNCHER_VBS = path.join(SCRIPTS_DIR, 'launch_antigravity_auto.vbs');
+  const ENHANCED_SELF = path.join(SCRIPTS_DIR, 'antigravity-enhanced-daemon.mjs');
+  const WRAPPER_TARGET = path.join(SCRIPTS_DIR, 'antigravity-font-daemon.mjs');
   const ANTIGRAVITY_EXE = path.join(LOCALAPPDATA, 'Programs', 'antigravity', 'Antigravity.exe');
   const ANTIGRAVITY_ASAR = path.join(LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'app.asar');
+  const USER_CONFIG_PATH = path.join(THEME_PATCH_ROOT, 'user', 'config.json');
   const USER_I18N_PATH = path.join(THEME_PATCH_ROOT, 'user', 'i18n.override.json');
   const CORE_I18N_PATH = path.join(THEME_PATCH_ROOT, 'core', 'i18n.json');
   const DEVTOOLS_PORT_FILE = IS_WIN
@@ -68,7 +76,7 @@ if (!IS_SHORT_LIVED_CLI) {
     }
   }
 
-  function isTcpListening(host, port, timeoutMs = 350) {
+  function isTcpListening(host, port, timeoutMs = 300) {
     return new Promise((resolve) => {
       const sock = new net.Socket();
       let done = false;
@@ -86,7 +94,22 @@ if (!IS_SHORT_LIVED_CLI) {
     });
   }
 
-  // 1. Dynamic safe loader for localize-local-skills.mjs (tracks app binary + i18n.override.json + skill roots)
+  // Self-shield: keep antigravity-enhanced-daemon.mjs & antigravity-font-daemon.mjs in sync
+  function ensureWrapperShieldIntact() {
+    try {
+      if (fs.existsSync(ENHANCED_SELF)) {
+        const masterStat = fs.statSync(ENHANCED_SELF);
+        if (masterStat.size >= 4096) {
+          const curStat = fs.existsSync(WRAPPER_TARGET) ? fs.statSync(WRAPPER_TARGET) : null;
+          if (!curStat || curStat.size < 4096) {
+            fs.copyFileSync(ENHANCED_SELF, WRAPPER_TARGET);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 1. Dynamic safe loader for localize-local-skills.mjs
   let lastAppPkgSig = '';
   async function ensureLocalSkillsLocalized(force = false) {
     let curSig = 'none';
@@ -95,6 +118,7 @@ if (!IS_SHORT_LIVED_CLI) {
       const binSt = bin ? fs.statSync(bin) : { mtimeMs: 0, size: 0 };
       const i18nSt = fs.existsSync(USER_I18N_PATH) ? fs.statSync(USER_I18N_PATH) : { mtimeMs: 0, size: 0 };
       const dirMtimes = [
+        path.join(HOME, '.gemini', 'antigravity', 'builtin'),
         path.join(HOME, '.gemini', 'config', 'skills'),
         path.join(HOME, '.gemini', 'config', 'plugins'),
         path.join(HOME, '.agents', 'skills')
@@ -120,14 +144,15 @@ if (!IS_SHORT_LIVED_CLI) {
     } catch {}
   }
 
-  // 2. Windows Post-Update Shortcut Self-Healer + 1.5s Fast Proxy+CDP Relay Guard
+  // 2. Windows Zero-Black-Window GUI Shortcut Healer (`wscript.exe //B //NoLogo launch_antigravity_auto.vbs`) + 1.5s Proxy+CDP Relay
   let lastHealedExeSig = '';
   let isHealingWinShortcuts = false;
-  function healWinProxyShortcutsIfUpdated(curExeSig) {
-    if (!IS_WIN || isHealingWinShortcuts || !fs.existsSync(LAUNCHER_SCRIPT) || !fs.existsSync(ANTIGRAVITY_EXE) || !fs.existsSync(POWERSHELL_EXE)) return;
-    if (curExeSig && curExeSig === lastHealedExeSig) return;
+  function healWinProxyShortcutsIfUpdated(curExeSig, force = false) {
+    if (!IS_WIN || isHealingWinShortcuts || !fs.existsSync(LAUNCHER_VBS) || !fs.existsSync(ANTIGRAVITY_EXE) || !fs.existsSync(POWERSHELL_EXE)) return;
+    if (!force && curExeSig && curExeSig === lastHealedExeSig) return;
     isHealingWinShortcuts = true;
-    const escLauncher = LAUNCHER_SCRIPT.replace(/'/g, "''");
+    const escVbs = LAUNCHER_VBS.replace(/'/g, "''");
+    const escWscript = WSCRIPT_EXE.replace(/'/g, "''");
     const escExe = ANTIGRAVITY_EXE.replace(/'/g, "''");
     const escHome = HOME.replace(/'/g, "''");
     const psHeal = [
@@ -138,13 +163,14 @@ if (!IS_SHORT_LIVED_CLI) {
       `  Get-ChildItem -LiteralPath $d -Filter '*Antigravity*.lnk' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Debug-Chrome|Insiders' } | ForEach-Object {`,
       `    $sc = $wsh.CreateShortcut($_.FullName)`,
       `    $leaf = [IO.Path]::GetFileName([string]$sc.TargetPath)`,
-      `    if ($leaf -ieq 'Antigravity.exe' -or ([string]$sc.Arguments -match 'launch_antigravity_auto\\.ps1')) {`,
-      `      $wantArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + '${escLauncher}' + '"'`,
-      `      if ($sc.TargetPath -notmatch 'powershell\\.exe$' -or $sc.Arguments -ne $wantArgs) {`,
-      `        $sc.TargetPath = $PSHome + '\\powershell.exe'`,
+      `    if ($leaf -ieq 'Antigravity.exe' -or ([string]$sc.Arguments -match 'launch_antigravity_auto\\.(ps1|vbs)')) {`,
+      `      $wantArgs = '//B //NoLogo "' + '${escVbs}' + '"'`,
+      `      if ($sc.TargetPath -notmatch 'wscript\\.exe$' -or $sc.Arguments -ne $wantArgs) {`,
+      `        $sc.TargetPath = '${escWscript}'`,
       `        $sc.Arguments = $wantArgs`,
       `        $sc.WorkingDirectory = '${escHome}'`,
       `        $sc.IconLocation = '${escExe},0'`,
+      `        $sc.WindowStyle = 7`,
       `        $sc.Save()`,
       `      }`,
       `    }`,
@@ -168,7 +194,9 @@ if (!IS_SHORT_LIVED_CLI) {
   const exemptedPids = new Set();
 
   async function ensureWinProxiedProcessIfNeeded() {
-    if (!IS_WIN || isCheckingWinProc || !fs.existsSync(LAUNCHER_SCRIPT) || !fs.existsSync(POWERSHELL_EXE)) return;
+    if (!IS_WIN || isCheckingWinProc || !fs.existsSync(LAUNCHER_PS1) || !fs.existsSync(POWERSHELL_EXE)) return;
+
+    ensureWrapperShieldIntact();
 
     let exeSig = '';
     try {
@@ -185,15 +213,14 @@ if (!IS_SHORT_LIVED_CLI) {
     if (Date.now() - lastRelaunchTs < 18000) return;
 
     const portInfo = getPortFileInfo();
-    const cdpUp = portInfo ? await isTcpListening('127.0.0.1', portInfo.port, 200) : false;
+    const cdpUp = portInfo ? await isTcpListening('127.0.0.1', portInfo.port, 220) : false;
     const candidateSig = cdpUp && portInfo ? `${exeSig}|${portInfo.sig}` : '';
 
-    // Fast-path: 0 PowerShell spawns and 0.00% CPU once current running session is verified (both CDP + 7890 proxy)
     if (candidateSig && candidateSig === verifiedSessionSig) {
       return;
     }
 
-    const proxy7890Up = await isTcpListening('127.0.0.1', 7890, 200);
+    const proxy7890Up = await isTcpListening('127.0.0.1', 7890, 220);
     if (!proxy7890Up && cdpUp) {
       if (candidateSig) verifiedSessionSig = candidateSig;
       return;
@@ -205,7 +232,7 @@ if (!IS_SHORT_LIVED_CLI) {
         `$upd = Get-Process -Name 'AntigravitySetup*','_iu*' -ErrorAction SilentlyContinue`,
         `if ($upd) { Write-Output '{"updating":true}'; exit 0 }`,
         `$now = Get-Date`,
-        `$list = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch '--uninstall' -and $_.CommandLine -notmatch 'sidecars/' -and $_.CommandLine -notmatch 'sidecar_sdk' } | ForEach-Object {`,
+        `$list = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch '--uninstall' -and $_.CommandLine -notmatch 'sidecars/' -and $_.CommandLine -notmatch 'sidecar_sdk' -and $_.CommandLine -notmatch '--import=' } | ForEach-Object {`,
         `  $age = if ($_.CreationDate) { [math]::Round(($now - $_.CreationDate).TotalSeconds, 1) } else { 0 }`,
         `  [pscustomobject]@{ ProcessId = $_.ProcessId; CommandLine = $_.CommandLine; AgeSec = $age }`,
         `})`,
@@ -238,7 +265,6 @@ if (!IS_SHORT_LIVED_CLI) {
               return;
             }
 
-            // Protect long-running active sessions (>45s uptime): never kill if user is already working
             const freshTargets = needFix.filter((p) => Number(p.AgeSec || 0) <= 45);
             for (const old of needFix) {
               if (Number(old.AgeSec || 0) > 45) exemptedPids.add(Number(old.ProcessId));
@@ -247,13 +273,16 @@ if (!IS_SHORT_LIVED_CLI) {
               lastRelaunchTs = Date.now();
               verifiedSessionSig = '';
               const pids = freshTargets.map((p) => Number(p.ProcessId)).filter(Boolean);
+              const launchInvoke = fs.existsSync(LAUNCHER_VBS)
+                ? `Start-Process -FilePath '${WSCRIPT_EXE.replace(/'/g, "''")}' -ArgumentList '//B','//NoLogo','"${LAUNCHER_VBS.replace(/'/g, "''")}"'`
+                : `& '${LAUNCHER_PS1.replace(/'/g, "''")}'`;
               const relaunchCmd = [
                 `foreach ($id in @(${pids.join(',')})) {`,
                 `  $gp = Get-Process -Id $id -ErrorAction SilentlyContinue`,
                 `  if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(900)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }`,
                 `}`,
                 `Start-Sleep -Milliseconds 350`,
-                `& '${LAUNCHER_SCRIPT.replace(/'/g, "''")}'`
+                launchInvoke
               ].join('; ');
               execFile(
                 POWERSHELL_EXE,
@@ -270,7 +299,82 @@ if (!IS_SHORT_LIVED_CLI) {
     }
   }
 
-  // 3. Third-party plugin:// Sidecar Iframe I18n Injector (excludes swarm-- & chuanban-token-analytics handled natively by core v6.2.2)
+  // 2.5 Automatic Upstream Chuanban GitHub / R2 Hot-Sync (keeps core/* up to date while preserving wrapper, proxy & custom user layer)
+  let isSyncingUpstream = false;
+  async function autoSyncUpstreamChuanbanIfAvailable() {
+    if (isSyncingUpstream) return;
+    const installMjs = path.join(THEME_PATCH_ROOT, 'install.mjs');
+    if (!fs.existsSync(installMjs)) return;
+    try {
+      if (fs.existsSync(USER_CONFIG_PATH)) {
+        const cfg = JSON.parse(fs.readFileSync(USER_CONFIG_PATH, 'utf8'));
+        if (cfg?.modules?.updateCheck === false) return;
+      }
+    } catch {}
+
+    isSyncingUpstream = true;
+    try {
+      const proxy7890Up = await isTcpListening('127.0.0.1', 7890, 220);
+      const childEnv = Object.assign({}, process.env);
+      if (proxy7890Up) {
+        childEnv.HTTP_PROXY = 'http://127.0.0.1:7890';
+        childEnv.HTTPS_PROXY = 'http://127.0.0.1:7890';
+        childEnv.NO_PROXY = 'localhost,127.0.0.1,::1';
+      }
+
+      const checkOut = await new Promise((resolve) => {
+        execFile(
+          process.execPath,
+          ['--disable-warning=ExperimentalWarning', installMjs, 'upgrade', '--check', '--target-dir', THEME_PATCH_ROOT],
+          { cwd: THEME_PATCH_ROOT, env: childEnv, windowsHide: true, timeout: 25000 },
+          (err, stdout) => resolve(err ? '' : String(stdout || ''))
+        );
+      });
+
+      const jsonMatch = checkOut.match(/\{[\s\S]*\}$/);
+      if (!jsonMatch) return;
+      const status = JSON.parse(jsonMatch[0]);
+      const hasNewCompatible = Boolean(
+        (status.updateAvailable || status.available) &&
+        !status.incompatibleHost &&
+        !status.incompatibleNode
+      );
+      if (!hasNewCompatible) return;
+
+      console.log(`[AutoSync] New upstream chuanban release detected (${status.currentVersion || status.current} -> ${status.latestVersion || status.latest}). Syncing...`);
+      const upgOk = await new Promise((resolve) => {
+        execFile(
+          process.execPath,
+          ['--disable-warning=ExperimentalWarning', installMjs, 'upgrade', '--target-dir', THEME_PATCH_ROOT],
+          { cwd: THEME_PATCH_ROOT, env: childEnv, windowsHide: true, timeout: 120000 },
+          (err) => resolve(!err)
+        );
+      });
+
+      // Immediately restore wrapper shield & Windows proxy config after upstream upgrade
+      ensureWrapperShieldIntact();
+      if (IS_WIN && fs.existsSync(LAUNCHER_PS1) && fs.existsSync(USER_CONFIG_PATH)) {
+        try {
+          const cfg = JSON.parse(fs.readFileSync(USER_CONFIG_PATH, 'utf8'));
+          if (cfg && cfg.modules && cfg.modules.cdpAutoRelaunch !== false) {
+            cfg.modules.cdpAutoRelaunch = false;
+            fs.writeFileSync(USER_CONFIG_PATH, JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+          }
+        } catch {}
+        healWinProxyShortcutsIfUpdated('', true);
+      }
+      await ensureLocalSkillsLocalized(true);
+
+      if (upgOk) {
+        console.log('[AutoSync] Upstream chuanban core upgraded cleanly; handing off to watchdog for fresh reload.');
+        setTimeout(() => process.exit(0), 600);
+      }
+    } catch {} finally {
+      isSyncingUpstream = false;
+    }
+  }
+
+  // 3. Third-party plugin:// Sidecar Iframe I18n Injector
   const attachedSidecars = new Map();
   let sidecarDictSig = '';
   let cachedSidecarPayload = '';
@@ -604,11 +708,15 @@ if (!IS_SHORT_LIVED_CLI) {
     }
   }
 
+  ensureWrapperShieldIntact();
+  if (IS_WIN) healWinProxyShortcutsIfUpdated('', true);
   ensureLocalSkillsLocalized(true);
   ensureWinProxiedProcessIfNeeded();
   syncSidecarIframes();
   syncAresetPageBridges();
 
+  setTimeout(() => autoSyncUpstreamChuanbanIfAvailable(), 35000).unref();
+  setInterval(() => autoSyncUpstreamChuanbanIfAvailable(), 6 * 3600 * 1000).unref();
   setInterval(() => ensureLocalSkillsLocalized(false), 120000).unref();
   if (IS_WIN) setInterval(ensureWinProxiedProcessIfNeeded, 1500).unref();
   setInterval(syncSidecarIframes, 4000).unref();

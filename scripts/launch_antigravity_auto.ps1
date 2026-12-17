@@ -6,6 +6,7 @@ param(
 
 $AntigravityExe = "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe"
 $DaemonVbs = "$env:USERPROFILE\.gemini\antigravity\theme-patch\AntigravityThemeDaemon.vbs"
+$WatchdogVbs = "$env:USERPROFILE\.gemini\antigravity\scripts\AntigravityThemeWatchdog.vbs"
 $ProxyUrl = if ($env:ANTIGRAVITY_PROXY_URL) { $env:ANTIGRAVITY_PROXY_URL } else { 'http://127.0.0.1:7890' }
 $Bypass = 'localhost,127.0.0.1,::1,.local'
 
@@ -19,12 +20,14 @@ if ($CheckNetwork) {
 }
 
 # Ensure theme & i18n daemon + WMI watchdog are alive outside any Job Object
-if (Test-Path $DaemonVbs) {
-    try {
-        $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-            CommandLine = "wscript.exe //B //NoLogo `"$DaemonVbs`""
-        }
-    } catch {}
+foreach ($vbs in @($DaemonVbs, $WatchdogVbs)) {
+    if (Test-Path $vbs) {
+        try {
+            $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+                CommandLine = "wscript.exe //B //NoLogo `"$vbs`""
+            }
+        } catch {}
+    }
 }
 
 # Auto-detect whether local proxy (default 127.0.0.1:7890) is listening; fall back to Windows system proxy if set
@@ -59,6 +62,7 @@ if ($PassThruArgs) {
     }
 }
 
+$LaunchArgs = @('--remote-debugging-port=0')
 if ($EffectiveProxy) {
     $env:HTTP_PROXY = $EffectiveProxy
     $env:HTTPS_PROXY = $EffectiveProxy
@@ -68,14 +72,20 @@ if ($EffectiveProxy) {
     $env:all_proxy = $EffectiveProxy
     $env:NO_PROXY = $Bypass
     $env:no_proxy = $Bypass
-
-    $LaunchArgs = @(
-        '--remote-debugging-port=0'
-        "--proxy-server=$EffectiveProxy"
-        '--proxy-bypass-list=localhost;127.0.0.1;[::1];*.local'
-    ) + $CleanExtraArgs
-    Start-Process -FilePath $AntigravityExe -ArgumentList $LaunchArgs
-} else {
-    $LaunchArgs = @('--remote-debugging-port=0') + $CleanExtraArgs
-    Start-Process -FilePath $AntigravityExe -ArgumentList $LaunchArgs
+    $LaunchArgs += "--proxy-server=$EffectiveProxy"
+    $LaunchArgs += '--proxy-bypass-list=localhost;127.0.0.1;[::1];*.local'
 }
+$LaunchArgs += $CleanExtraArgs
+
+$QuotedArgs = ($LaunchArgs | ForEach-Object {
+    if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+}) -join ' '
+
+# Detach completely from any console handle so Windows Terminal never attaches to Electron stdout/stderr
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $AntigravityExe
+$psi.Arguments = $QuotedArgs
+$psi.WorkingDirectory = $env:USERPROFILE
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+[void][System.Diagnostics.Process]::Start($psi)

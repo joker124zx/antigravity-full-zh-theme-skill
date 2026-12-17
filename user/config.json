@@ -9,17 +9,19 @@
   "modules": {
     "i18n": true,
     "metrics": true,
+    "metricsOfficialBtn": true,
+    "quotaBar": false,
     "tokenAnalytics": true,
+    "perfShield": true,
     "composerWaxSeal": true,
     "contextMenu": true,
     "deadlockHealer": true,
     "coldBootHealer": true,
     "zoomShortcuts": true,
     "cdpAutoRelaunch": true,
-    "updateCheck": false,
+    "updateCheck": true,
     "customCss": true,
-    "customJs": true,
-    "perfShield": true
+    "customJs": true
   },
   "themeVars": {}
 }

@@ -929,7 +929,7 @@
     // 第 1 步：输入 "/compact" 唤起 Lexical 斜杠命令菜单 [data-mention-menu]
     setEditorTextAndFire(editor, COMPACT_COMMAND);
 
-    // 第 2 步：轮询等待斜杠候选菜单挂载，将其转换为真正的 beautifulMention 斜杠命令芯片
+    // 第 2 步：轮询等待斜杠候选菜单挂载，将其转换为真正的 beautifulMention 斜杠命令芯片（放宽至 2s 适应高负载渲染）
     let menuAttempts = 0;
     const waitMenuTimer = setInterval(() => {
       menuAttempts++;
@@ -941,19 +941,19 @@
       }
       if (trySelectCompactChipFromMentionMenu()) {
         clearInterval(waitMenuTimer);
-        setTimeout(submitVerifiedChip, 80);
+        setTimeout(submitVerifiedChip, 90);
         return;
       }
-      if (menuAttempts === 5) {
+      if (menuAttempts === 6 || menuAttempts === 14) {
         editor.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9, bubbles: true, cancelable: true })
         );
       }
-      if (menuAttempts >= 18) {
+      if (menuAttempts >= 40) {
         clearInterval(waitMenuTimer);
         submitVerifiedChip();
       }
-    }, 45);
+    }, 50);
 
     // 第 3 步：硬门禁校验——仅当输入框内已生成真实 /compact 芯片且 Agent 空闲时才提交，绝不误发纯文本 "/compact"
     function submitVerifiedChip() {
@@ -961,7 +961,7 @@
       if (isAgentBusy()) {
         clearEditorSafely(editor);
         releaseLock();
-        return;
+        return false;
       }
       if (!hasVerifiedCompactChip(box, ctrl)) {
         clearEditorSafely(editor);
@@ -969,17 +969,22 @@
         if (isManual) {
           showCompactToast('⚠️ 斜杠命令芯片未就绪，已取消发送以避免误发纯文本', true);
         }
-        return;
+        return false;
       }
       const lex = ctrl?.lexicalRef?.current;
       if (ctrl && typeof ctrl.handleSubmit === 'function' && lex) {
         ctrl.handleSubmit(lex);
-      } else {
-        const sendBtn = box.querySelector('[data-testid="send-button"]');
-        if (sendBtn && !sendBtn.disabled) {
-          sendBtn.click();
-        }
+        return true;
       }
+      const sendBtn = box.querySelector('[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="发送"]');
+      if (sendBtn && !sendBtn.disabled) {
+        sendBtn.click();
+        return true;
+      }
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })
+      );
+      return true;
     }
 
     return true;
@@ -1031,6 +1036,35 @@
     return Math.round(limit / 1000) + 'K';
   }
 
+  function parseTokCompact(str) {
+    if (!str) return 0;
+    const s = String(str).replace(/,/g, '').trim();
+    const m = s.match(/^([\d.]+)\s*([kKmM])?$/);
+    if (!m) return 0;
+    const num = parseFloat(m[1]) || 0;
+    const unit = (m[2] || '').toUpperCase();
+    if (unit === 'M') return Math.round(num * 1000000);
+    if (unit === 'K') return Math.round(num * 1000);
+    return Math.round(num);
+  }
+
+  function resolveActiveCascadeId() {
+    if (window.__ag_watched_cascade_id && /^[0-9a-f-]{36}$/i.test(window.__ag_watched_cascade_id)) {
+      return window.__ag_watched_cascade_id.toLowerCase();
+    }
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      const focused = (sp.get('focused') || sp.get('cascadeId') || '').trim().toLowerCase();
+      if (/^[0-9a-f-]{36}$/.test(focused)) return focused;
+      const m = decodeURIComponent(window.location.pathname || '').match(/\/c\/([0-9a-f-]{36})/i);
+      if (m) return m[1].toLowerCase();
+      const sel = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
+      const selCid = sel ? (sel.getAttribute('data-cascade-id') || '').trim().toLowerCase() : '';
+      if (/^[0-9a-f-]{36}$/.test(selCid)) return selCid;
+    } catch (e) {}
+    return '';
+  }
+
   function extractRichMetrics(payload) {
     const ctrl = getComposerController();
     const modelLabel = ctrl?.currentModelConfig?.label || 'Gemini 4';
@@ -1063,32 +1097,70 @@
     let newInTokens = 0;
     let lastCacheTokens = 0;
     let lastCachePct = '0.0';
-    const mCtx = tt.match(/当前上下文<\/span><span[^>]*>([\d,]+)\s*\(新增\s*([\d,]+)\s*\+\s*缓存\s*([\d,]+),\s*([\d.]+)%\)/);
+
+    // 1. Detailed mode (zh / en)
+    const mCtx =
+      tt.match(/当前上下文<\/span><span[^>]*>([\d,]+)\s*\(新增\s*([\d,]+)\s*\+\s*缓存\s*([\d,]+),\s*([\d.]+)%\)/) ||
+      tt.match(/Context<\/span><span[^>]*>([\d,]+)\s*\(New\s*([\d,]+)\s*\+\s*Cache\s*([\d,]+),\s*([\d.]+)%\)/i);
     if (mCtx) {
       usedTokens = parseInt(mCtx[1].replace(/,/g, ''), 10) || 0;
       newInTokens = parseInt(mCtx[2].replace(/,/g, ''), 10) || 0;
       lastCacheTokens = parseInt(mCtx[3].replace(/,/g, ''), 10) || 0;
       lastCachePct = mCtx[4] || '0.0';
+    } else {
+      // 2. Compact mode (v6.2.2 default: 会话总计 bar + 本轮净增 + 缓存率)
+      const mBar = tt.match(/class="ag-tt-bar-lbl[^"]*"[^>]*>([\d.,]+[kKmM]?)\s*\/\s*([\d.,]+[kKmM]?)\s*\(([\d.]+)%\)/);
+      if (mBar) {
+        usedTokens = parseTokCompact(mBar[1]);
+      }
+      const mTurnIn =
+        tt.match(/(?:本轮净增|Net Input)<\/span><span[^>]*>(?:<span[^>]*>)?\+([\d.,]+[kKmM]?)<\/span><span[^>]*>(?:缓存率|Cache)\s*([\d.]+)%/i);
+      if (mTurnIn) {
+        newInTokens = parseTokCompact(mTurnIn[1]);
+        lastCachePct = mTurnIn[2] || '0.0';
+        const pctNum = parseFloat(lastCachePct) || 0;
+        if (usedTokens > 0 && pctNum > 0) {
+          lastCacheTokens = Math.round(usedTokens * (pctNum / 100));
+          if (newInTokens === 0) newInTokens = Math.max(0, usedTokens - lastCacheTokens);
+        }
+      } else if (usedTokens > 0) {
+        lastCacheTokens = usedTokens;
+      }
     }
 
     let outTokens = 0;
     let thinkTokens = 0;
     let respTokens = 0;
-    const mOut = tt.match(/本步输出量<\/span><span[^>]*>([\d,]+)\s*\(思考链\s*([\d,]+)\s*\+\s*正文\/工具\s*([\d,]+)\)/);
+    const mOut =
+      tt.match(/本步输出量<\/span><span[^>]*>([\d,]+)\s*\(思考链\s*([\d,]+)\s*\+\s*正文\/工具\s*([\d,]+)\)/) ||
+      tt.match(/Step Output<\/span><span[^>]*>([\d,]+)\s*\(Think\s*([\d,]+)\s*\+\s*Resp\s*([\d,]+)\)/i);
     if (mOut) {
       outTokens = parseInt(mOut[1].replace(/,/g, ''), 10) || 0;
       thinkTokens = parseInt(mOut[2].replace(/,/g, ''), 10) || 0;
       respTokens = parseInt(mOut[3].replace(/,/g, ''), 10) || 0;
     } else {
-      const mOutMerged = tt.match(/本步输出量<\/span><span[^>]*>([\d,]+)\s*\(接口合并计入思考链\)/);
+      const mOutMerged =
+        tt.match(/(?:本步输出量|本轮输出)<\/span><span[^>]*>([\d.,]+[kKmM]?)\s*\((?:接口合并计入思考链|接口合并计入思考链)\)/) ||
+        tt.match(/(?:Step Output|Output)<\/span><span[^>]*>([\d.,]+[kKmM]?)\s*\(Think\+Resp merged\)/i);
       if (mOutMerged) {
-        outTokens = parseInt(mOutMerged[1].replace(/,/g, ''), 10) || 0;
+        outTokens = parseTokCompact(mOutMerged[1]);
         respTokens = outTokens;
+      } else {
+        const mSplit = tt.match(/(?:思考链|Think)\s*([\d.]+)%[\s\S]*?(?:正文\/工具|Resp)\s*([\d.]+)%/i);
+        if (mSplit) {
+          const tPct = parseFloat(mSplit[1]) || 0;
+          const rPct = parseFloat(mSplit[2]) || 0;
+          thinkTokens = Math.round(tPct);
+          respTokens = Math.round(rPct);
+          outTokens = thinkTokens + respTokens;
+        }
       }
     }
 
     let tps = 0;
-    const mSpd = tt.match(/生成速度<\/span><span[^>]*>(?:流式\s*([\d.]+)\s*tok\/s\s*\|\s*)?端到端(?:（[^）]*）)?\s*([\d.]+)\s*tok\/s/);
+    const mSpd =
+      tt.match(/生成速度<\/span><span[^>]*>(?:流式\s*([\d.]+)\s*tok\/s\s*\|\s*)?端到端(?:（[^）]*）)?\s*([\d.]+)\s*tok\/s/) ||
+      tt.match(/Throughput<\/span><span[^>]*>(?:Stream\s*([\d.]+)\s*tok\/s\s*\|\s*)?E2E\s*([\d.]+)\s*tok\/s/i);
     if (mSpd) {
       tps = parseFloat(mSpd[1] || mSpd[2] || '0') || 0;
     }
@@ -1110,10 +1182,18 @@
 
     let sessionCachePct = '0.0';
     let sessionCacheStr = '0';
-    const mCum = tt.match(/累计输入量<\/span><span[^>]*>新增\s*([\d.]+[kKmM]?)\s*\+\s*缓存读取\s*([\d.]+[kKmM]?)\s*\(命中率\s*([\d.]+)%\)/);
+    const mCum =
+      tt.match(/累计输入量<\/span><span[^>]*>新增\s*([\d.]+[kKmM]?)\s*\+\s*缓存读取\s*([\d.]+[kKmM]?)\s*\(命中率\s*([\d.]+)%\)/) ||
+      tt.match(/Total Input<\/span><span[^>]*>New\s*([\d.]+[kKmM]?)\s*\+\s*Cache\s*([\d.]+[kKmM]?)\s*\(([\d.]+)%\s*hit\)/i);
     if (mCum) {
       sessionCacheStr = (mCum[2] || '0').toUpperCase();
       sessionCachePct = mCum[3] || '0.0';
+    } else {
+      const mAvgCache = tt.match(/(?:全轮次平均缓存|Avg Cache)\s*<\/span><span[^>]*>([\d.]+)%/i);
+      if (mAvgCache) {
+        sessionCachePct = mAvgCache[1] || '0.0';
+        sessionCacheStr = lastCacheTokens > 0 ? formatTokCompactUpper(lastCacheTokens) : '—';
+      }
     }
 
     const remainTokens = Math.max(0, windowLimit - usedTokens);
@@ -1229,6 +1309,15 @@
     if (popHideTimer) {
       clearTimeout(popHideTimer);
       popHideTimer = null;
+    }
+    if (!window.__ag_last_metrics || !window.__ag_last_metrics.hasData) {
+      try {
+        if (typeof window.__ag_check_route_fn === 'function') window.__ag_check_route_fn();
+        const cidNow = resolveActiveCascadeId();
+        if (cidNow && typeof window.__agRequestMetrics === 'function') {
+          window.__agRequestMetrics(JSON.stringify([cidNow]));
+        }
+      } catch (e) {}
     }
     const card = ensureCtxPopoverCard();
     if (!card || !pill) return;
@@ -1489,9 +1578,10 @@
       pill.style.display = 'inline-flex';
     }
 
-    const currentCidMatch = window.location.pathname.match(/\/c\/([0-9a-f-]{36})/i);
-    const currentCid = currentCidMatch ? currentCidMatch[1] : '';
-    const validPayload = payload && payload.cascadeId === currentCid ? payload : null;
+    const currentCid = resolveActiveCascadeId();
+    const payloadCid = payload && typeof payload.cascadeId === 'string' ? payload.cascadeId.trim().toLowerCase() : '';
+    const validPayload =
+      payload && payload.hasData && (!currentCid || !payloadCid || payloadCid === currentCid) ? payload : null;
 
     const rich = extractRichMetrics(validPayload);
     window.__ag_last_rich_metrics = rich;
@@ -1510,8 +1600,22 @@
 
     const now = Date.now();
     const lastRecord = compactCooldownMap.get(validPayload.cascadeId);
-    if (lastRecord && (now - lastRecord.ts < 180000 || lastRecord.sig === validPayload.sig)) {
-      return;
+    if (lastRecord) {
+      const prevTokens = Number(lastRecord.usedTokens || 0);
+      const curTokens = Number(rich.usedTokens || 0);
+      const droppedEnough = prevTokens > 0 && curTokens > 0 && curTokens <= prevTokens * 0.85;
+      if (!droppedEnough) {
+        // 若上次自动压缩后上下文未明显下降（例如后端 5 分钟超时或芯片未就绪），熔断 30 分钟避免无限重发
+        if (now - lastRecord.ts < 1800000) {
+          if (!lastRecord.warned && now - lastRecord.ts >= 15000) {
+            lastRecord.warned = true;
+            showCompactToast('⚠️ 自动 /compact 未生效或超时，已暂停本会话自动压缩（可手动重试或新开会话）', true);
+          }
+          return;
+        }
+      } else if (now - lastRecord.ts < 180000 || lastRecord.sig === validPayload.sig) {
+        return;
+      }
     }
 
     if (window.__ag_pending_compact_timer) clearTimeout(window.__ag_pending_compact_timer);
@@ -1527,7 +1631,12 @@
       const latestRich = extractRichMetrics(latestPayload);
       if (latestRich.pctExact < getAutoCompactThreshold()) return;
 
-      compactCooldownMap.set(validPayload.cascadeId, { ts: Date.now(), sig: latestPayload.sig });
+      compactCooldownMap.set(validPayload.cascadeId, {
+        ts: Date.now(),
+        sig: latestPayload.sig,
+        usedTokens: latestRich.usedTokens || 0,
+        warned: false
+      });
       executeSlashCompact(false);
     }, 1800);
   }

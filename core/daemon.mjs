@@ -22,6 +22,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -82,6 +83,311 @@ function readTextSafe(filePath, fallback = '') {
     return fallback;
   }
 }
+
+// __AG_WIN32_EXE_SHARED_START__
+const WIN32_HOST_EXE_CACHE_SCHEMA = 1;
+const WIN32_HOST_EXE_NAMES = {
+  stable: 'Antigravity.exe',
+  insiders: 'Antigravity - Insiders.exe'
+};
+
+function normalizeWin32Channel(channel) {
+  return String(channel || '').toLowerCase() === 'insiders' ? 'insiders' : 'stable';
+}
+
+function getWin32HostExeCachePath(targetDir) {
+  return path.join(targetDir, '.cache', 'win32-host-exe.json');
+}
+
+function validateWin32HostExe(exePath, channel) {
+  const ch = normalizeWin32Channel(channel);
+  const raw = String(exePath || '')
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .replace(/,\s*-?\d+$/, '')
+    .trim()
+    .replace(/^"(.*)"$/, '$1');
+  if (!raw) return null;
+  const expectedLeaf = WIN32_HOST_EXE_NAMES[ch];
+  const leaf = path.win32.basename(raw);
+  if (leaf.toLowerCase() !== expectedLeaf.toLowerCase()) return null;
+  let st = null;
+  try {
+    st = fs.statSync(raw);
+    if (!st || !st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const dir = path.dirname(raw);
+  const resAsar = path.join(dir, 'resources', 'app.asar');
+  const resApp = path.join(dir, 'resources', 'app');
+  if (!fs.existsSync(resAsar) && !fs.existsSync(resApp)) return null;
+  return {
+    exePath: raw,
+    size: st.size,
+    mtimeMs: Math.round(st.mtimeMs)
+  };
+}
+
+function readWin32HostExeCache(targetDir) {
+  const cachePath = getWin32HostExeCachePath(targetDir);
+  if (!fs.existsSync(cachePath)) return { schema: WIN32_HOST_EXE_CACHE_SCHEMA, channels: {} };
+  try {
+    const raw = fs.readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || parsed.schema !== WIN32_HOST_EXE_CACHE_SCHEMA) {
+      return { schema: WIN32_HOST_EXE_CACHE_SCHEMA, channels: {} };
+    }
+    const channels =
+      parsed.channels && typeof parsed.channels === 'object' && !Array.isArray(parsed.channels)
+        ? parsed.channels
+        : {};
+    return { schema: WIN32_HOST_EXE_CACHE_SCHEMA, channels };
+  } catch {
+    return { schema: WIN32_HOST_EXE_CACHE_SCHEMA, channels: {} };
+  }
+}
+
+function writeWin32HostExeCacheEntry(targetDir, channel, exePath, source) {
+  if (!targetDir) return null;
+  const ch = normalizeWin32Channel(channel);
+  const valid = validateWin32HostExe(exePath, ch);
+  if (!valid) return null;
+  try {
+    const cache = readWin32HostExeCache(targetDir);
+    const prev = cache.channels[ch];
+    if (
+      prev &&
+      String(prev.exePath || '').toLowerCase() === valid.exePath.toLowerCase() &&
+      prev.size === valid.size &&
+      prev.mtimeMs === valid.mtimeMs &&
+      prev.source === source
+    ) {
+      return valid.exePath;
+    }
+    cache.channels[ch] = {
+      exePath: valid.exePath,
+      size: valid.size,
+      mtimeMs: valid.mtimeMs,
+      source: String(source || 'unknown'),
+      observedAt: new Date().toISOString()
+    };
+    const cachePath = getWin32HostExeCachePath(targetDir);
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const tmpPath = `${cachePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(cache, null, 2) + '\n', 'utf8');
+    try {
+      fs.renameSync(tmpPath, cachePath);
+    } catch {
+      try {
+        fs.copyFileSync(tmpPath, cachePath);
+      } finally {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {}
+      }
+    }
+    return valid.exePath;
+  } catch {
+    return valid.exePath;
+  }
+}
+
+function getWin32DefaultExeCandidates(channel, env = process.env, homeDir = os.homedir()) {
+  const ch = normalizeWin32Channel(channel);
+  const localAppData = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+  const progFiles = env.ProgramFiles || 'C:\\Program Files';
+  const progFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const dirName = ch === 'insiders' ? 'Antigravity - Insiders' : 'Antigravity';
+  const exeName = WIN32_HOST_EXE_NAMES[ch];
+  return Array.from(
+    new Set([
+      path.join(localAppData, 'Programs', dirName, exeName),
+      path.join(progFiles, dirName, exeName),
+      path.join(progFilesX86, dirName, exeName)
+    ])
+  );
+}
+
+function scanWin32PathForHostExe(channel, env = process.env) {
+  const ch = normalizeWin32Channel(channel);
+  const exeName = WIN32_HOST_EXE_NAMES[ch];
+  const rawPath = env.PATH || env.Path || '';
+  if (!rawPath) return '';
+  const sep = rawPath.includes(';') ? ';' : path.delimiter;
+  const seen = new Set();
+  for (const rawDir of rawPath.split(sep)) {
+    const dir = String(rawDir || '').trim().replace(/^"(.*)"$/, '$1');
+    if (!dir) continue;
+    const key = dir.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const direct = path.join(dir, exeName);
+    if (validateWin32HostExe(direct, ch)) return direct;
+    const base = path.win32.basename(dir).toLowerCase();
+    if (base === 'bin') {
+      const parentExe = path.join(path.dirname(dir), exeName);
+      if (validateWin32HostExe(parentExe, ch)) return parentExe;
+    }
+  }
+  return '';
+}
+
+function extractWin32ExePathsFromLnkBuffer(buf, channel) {
+  if (!buf || !buf.length || buf.length > 512 * 1024) return [];
+  const ch = normalizeWin32Channel(channel);
+  const pattern =
+    ch === 'insiders'
+      ? /[A-Za-z]:\\[^\0\r\n"<>|*?]+?\\Antigravity - Insiders\.exe/gi
+      : /[A-Za-z]:\\[^\0\r\n"<>|*?]+?\\Antigravity\.exe/gi;
+  const out = [];
+  const seen = new Set();
+  for (const enc of ['utf16le', 'latin1']) {
+    const text = buf.toString(enc);
+    pattern.lastIndex = 0;
+    let m;
+    while ((m = pattern.exec(text)) !== null) {
+      const cand = m[0];
+      const key = cand.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(cand);
+      }
+    }
+  }
+  return out;
+}
+
+function scanWin32LnkHeuristicForHostExe(channel, env = process.env, homeDir = os.homedir()) {
+  const ch = normalizeWin32Channel(channel);
+  const customDirs = env.AG_WIN32_LNK_DIRS
+    ? String(env.AG_WIN32_LNK_DIRS)
+        .split(';')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
+  const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+  const progData = env.ProgramData || 'C:\\ProgramData';
+  const userProfile = env.USERPROFILE || homeDir;
+  const dirs = customDirs || [
+    path.join(userProfile, 'Desktop'),
+    path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    path.join(progData, 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    path.join(appData, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
+  ];
+
+  const walk = (dir, depth) => {
+    if (!dir || depth < 0) return '';
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return '';
+    }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (depth > 0) {
+          const hit = walk(full, depth - 1);
+          if (hit) return hit;
+        }
+      } else if (ent.isFile() && /\.lnk$/i.test(ent.name) && /antigravity/i.test(ent.name)) {
+        try {
+          const buf = fs.readFileSync(full);
+          const cands = extractWin32ExePathsFromLnkBuffer(buf, ch);
+          for (const cand of cands) {
+            if (validateWin32HostExe(cand, ch)) return cand;
+          }
+        } catch {}
+      }
+    }
+    return '';
+  };
+
+  for (const d of dirs) {
+    const hit = walk(d, 3);
+    if (hit) return hit;
+  }
+  return '';
+}
+
+function resolveWin32HostExeFast({
+  channel,
+  targetDir,
+  explicitExe = '',
+  configWin32HostExe = null,
+  runningProcs = null,
+  env = process.env,
+  homeDir = os.homedir(),
+  writeCache = true
+} = {}) {
+  const ch = normalizeWin32Channel(channel);
+  const envOverride = ch === 'insiders' ? env.ANTIGRAVITY_INSIDERS_EXE : env.ANTIGRAVITY_EXE;
+  const cfgOverride =
+    configWin32HostExe && typeof configWin32HostExe === 'object' ? configWin32HostExe[ch] : '';
+
+  // 1. Explicit override (CLI --app-exe > env > user/config.json win32HostExe)
+  for (const [cand, src] of [
+    [explicitExe, 'cli-arg'],
+    [envOverride, 'env'],
+    [cfgOverride, 'user-config']
+  ]) {
+    if (cand) {
+      const v = validateWin32HostExe(cand, ch);
+      if (v) return { exePath: v.exePath, source: src };
+    }
+  }
+
+  // 2. Running process ExecutablePath (strictly same channel!)
+  if (Array.isArray(runningProcs)) {
+    for (const p of runningProcs) {
+      if (normalizeWin32Channel(p?.channel) !== ch) continue;
+      const v = validateWin32HostExe(p?.exePath, ch);
+      if (v) {
+        if (writeCache && targetDir) writeWin32HostExeCacheEntry(targetDir, ch, v.exePath, 'running-process');
+        return { exePath: v.exePath, source: 'running-process' };
+      }
+    }
+  }
+
+  // 3. Validated cache (.cache/win32-host-exe.json); refresh size/mtime on client update without evicting
+  if (targetDir) {
+    const cache = readWin32HostExeCache(targetDir);
+    const entry = cache.channels[ch];
+    if (entry && entry.exePath) {
+      const v = validateWin32HostExe(entry.exePath, ch);
+      if (v) {
+        if (writeCache && (v.size !== entry.size || v.mtimeMs !== entry.mtimeMs)) {
+          writeWin32HostExeCacheEntry(targetDir, ch, v.exePath, entry.source || 'cache');
+        }
+        return { exePath: v.exePath, source: `cache:${entry.source || 'discovered'}` };
+      }
+    }
+  }
+
+  // 4. Default install locations (%LOCALAPPDATA%, %ProgramFiles%, %ProgramFiles(x86)%)
+  for (const cand of getWin32DefaultExeCandidates(ch, env, homeDir)) {
+    const v = validateWin32HostExe(cand, ch);
+    if (v) return { exePath: v.exePath, source: 'default-dir' };
+  }
+
+  // 5. Pure-fs PATH scan (direct exe or bin\..\Antigravity.exe, zero `where` spawn)
+  const pathHit = scanWin32PathForHostExe(ch, env);
+  if (pathHit) {
+    if (writeCache && targetDir) writeWin32HostExeCacheEntry(targetDir, ch, pathHit, 'path-scan');
+    return { exePath: pathHit, source: 'path-scan' };
+  }
+
+  // 6. Pure-Node .lnk heuristic scan (UTF-16LE + latin1, zero PowerShell, works under ConstrainedLanguage)
+  const lnkHit = scanWin32LnkHeuristicForHostExe(ch, env, homeDir);
+  if (lnkHit) {
+    if (writeCache && targetDir) writeWin32HostExeCacheEntry(targetDir, ch, lnkHit, 'lnk-heuristic');
+    return { exePath: lnkHit, source: 'lnk-heuristic' };
+  }
+
+  return { exePath: '', source: null };
+}
+// __AG_WIN32_EXE_SHARED_END__
 
 function getFileMtimeSig(filePath) {
   try {
@@ -489,7 +795,7 @@ function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}) {
 // ============================================================================
 // 2. 动态构建注入载荷（支持 core/ + user/ 实时合并与热更新签名）
 // ============================================================================
-const BASE_VERSION = '20261202-v6.2.2';
+const BASE_VERSION = '20261216-v6.3.17';
 let cachedBundleSig = '';
 let cachedInjectScript = '';
 let cachedIframeInjectScript = '';
@@ -540,13 +846,14 @@ let lastUpgradeTriggerAt = 0;
 let lastUpdateErrorAt = 0;
 let lastUpgradeError = '';
 let updateUpgradeWatchdog = null;
-let cachedHostAppVersion = { version: null, probedAt: 0, promise: null };
+let cachedHostAppVersions = { versions: null, probedAt: 0, promise: null };
 let updateCheckState = {
   loaded: false,
   checkedAt: null,
   source: null,
   latestVersion: null,
   minAntigravityVersion: null,
+  minInsidersBuild: null,
   minNodeVersion: null,
   hostAppVersion: null,
   dismissedVersion: null,
@@ -735,74 +1042,180 @@ function isPatchMinVersionSatisfied(currentVer, minVer) {
   return compareUpdateSemverTuples(cur, min) >= 0;
 }
 
-async function resolveHostAppVersionAsync({ force = false } = {}) {
-  const now = Date.now();
-  if (!force && cachedHostAppVersion.probedAt > 0 && now - cachedHostAppVersion.probedAt < UPDATE_HOST_VERSION_TTL_MS) {
-    return cachedHostAppVersion.version;
+const INSIDERS_TIMESTAMP_VER_RE = /^1\.0\.(20\d{12})(?:\.\d+)?(?:[-+].*)?$/;
+const DEFAULT_MIN_INSIDERS_BUILD = '20261101000000';
+
+function normalizeInsidersBuildFloor(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  return /^\d{14}$/.test(s) ? s : null;
+}
+
+function isHostAppVersionCompatible(hostVer, minVer, minInsidersBuild = null, channel = null) {
+  if (!minVer || !hostVer) return true;
+  const raw = String(hostVer).trim();
+  if (!raw) return true;
+  const insidersMatch = raw.match(INSIDERS_TIMESTAMP_VER_RE);
+  if (insidersMatch) {
+    const floor = normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD;
+    return insidersMatch[1] >= floor;
   }
-  if (cachedHostAppVersion.promise) return cachedHostAppVersion.promise;
+  // Fail-open for unrecognized non-semver Insiders version schemes (e.g. non-macOS builds) instead of comparing against Stable semver floor
+  if (channel === 'insiders' && !/^(?:[2-9]|\d{2,})\.\d+/.test(raw)) {
+    return true;
+  }
+  return isPatchMinVersionSatisfied(raw, minVer);
+}
+
+function evaluateHostAppCompatibility({
+  channel = 'auto',
+  channelVersions = null,
+  activeChannels = [],
+  fallbackVersion = null,
+  minAntigravityVersion = null,
+  minInsidersBuild = null
+} = {}) {
+  const normChannel = channel === 'stable' || channel === 'insiders' ? channel : 'auto';
+  const versions = channelVersions && typeof channelVersions === 'object' ? channelVersions : {};
+  const checkSingle = (ch, ver) => ({
+    channel: ch,
+    version: ver || null,
+    compatible: isHostAppVersionCompatible(ver, minAntigravityVersion, minInsidersBuild, ch)
+  });
+
+  if (normChannel === 'stable' || normChannel === 'insiders') {
+    const explicitVer = versions[normChannel] || null;
+    if (explicitVer) return checkSingle(normChannel, explicitVer);
+    // Only use cached fallback when no fresh per-channel probe exists yet.
+    const hasProbe = Object.prototype.hasOwnProperty.call(versions, normChannel);
+    return checkSingle(normChannel, hasProbe ? null : fallbackVersion);
+  }
+
+  const installed = ['stable', 'insiders'].filter((ch) => Boolean(versions[ch]));
+  if (installed.length === 0) {
+    return checkSingle('auto', fallbackVersion);
+  }
+  const activeSet = new Set(Array.isArray(activeChannels) ? activeChannels : []);
+  const running = installed.filter((ch) => activeSet.has(ch));
+  const targetChannels = running.length > 0 ? running : installed;
+  const checks = targetChannels.map((ch) => checkSingle(ch, versions[ch]));
+  // Shared core/ must be safe for all targeted channels (all running channels, or all installed channels when idle)
+  return checks.find((c) => !c.compatible) || checks[0];
+}
+
+function formatHostIncompatibleError(version, minAntigravityVersion, minInsidersBuild = null) {
+  const raw = String(version || '').trim();
+  if (INSIDERS_TIMESTAMP_VER_RE.test(raw)) {
+    const floor = normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD;
+    return `Antigravity Insiders build >= ${floor} required (current: ${raw})`;
+  }
+  return `Antigravity >= ${minAntigravityVersion} required (current: ${raw || 'unknown'})`;
+}
+
+function getAttachedHostChannels() {
+  const channels = new Set();
+  for (const [, entry] of attachedTargets.entries()) {
+    const ch = entry?.endpoint?.channel;
+    if (ch === 'stable' || ch === 'insiders') channels.add(ch);
+  }
+  return [...channels];
+}
+
+async function resolveHostAppVersionsAsync({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedHostAppVersions.probedAt > 0 && now - cachedHostAppVersions.probedAt < UPDATE_HOST_VERSION_TTL_MS) {
+    return cachedHostAppVersions.versions;
+  }
+  if (cachedHostAppVersions.promise) return cachedHostAppVersions.promise;
 
   const p = (async () => {
     const home = os.homedir();
-    let detected = null;
+    const detected = { stable: null, insiders: null };
     try {
       if (process.platform === 'darwin') {
-        const candidates = [
-          '/Applications/Antigravity.app/Contents/Info.plist',
-          path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'Info.plist'),
-          '/Applications/Antigravity - Insiders.app/Contents/Info.plist',
-          path.join(home, 'Applications', 'Antigravity - Insiders.app', 'Contents', 'Info.plist')
-        ];
-        for (const plist of candidates) {
-          if (!fs.existsSync(plist)) continue;
-          const xml = fs.readFileSync(plist, 'utf8');
-          const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
-          if (m && m[1]) {
-            detected = m[1].trim();
-            break;
+        const channelPlists = {
+          stable: [
+            '/Applications/Antigravity.app/Contents/Info.plist',
+            path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'Info.plist')
+          ],
+          insiders: [
+            '/Applications/Antigravity - Insiders.app/Contents/Info.plist',
+            path.join(home, 'Applications', 'Antigravity - Insiders.app', 'Contents', 'Info.plist')
+          ]
+        };
+        for (const [ch, candidates] of Object.entries(channelPlists)) {
+          for (const plist of candidates) {
+            if (!fs.existsSync(plist)) continue;
+            const xml = fs.readFileSync(plist, 'utf8');
+            const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+            if (m && m[1]) {
+              detected[ch] = m[1].trim();
+              break;
+            }
           }
         }
       } else if (process.platform === 'linux') {
-        const candidates = [
-          '/usr/share/antigravity/resources/app/package.json',
-          '/opt/Antigravity/resources/app/package.json',
-          '/usr/share/antigravity-insiders/resources/app/package.json'
-        ];
-        for (const pkgPath of candidates) {
-          if (!fs.existsSync(pkgPath)) continue;
-          const pkg = readJsonSafe(pkgPath, null);
-          if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
-            detected = pkg.version.trim();
-            break;
+        const channelPkgs = {
+          stable: [
+            '/usr/share/antigravity/resources/app/package.json',
+            '/opt/Antigravity/resources/app/package.json'
+          ],
+          insiders: [
+            '/usr/share/antigravity-insiders/resources/app/package.json',
+            '/opt/Antigravity - Insiders/resources/app/package.json'
+          ]
+        };
+        for (const [ch, candidates] of Object.entries(channelPkgs)) {
+          for (const pkgPath of candidates) {
+            if (!fs.existsSync(pkgPath)) continue;
+            const pkg = readJsonSafe(pkgPath, null);
+            if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+              detected[ch] = pkg.version.trim();
+              break;
+            }
           }
         }
       } else if (process.platform === 'win32') {
-        const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-        const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
-        const exeCandidates = [
-          path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
-          path.join(progFiles, 'Antigravity', 'Antigravity.exe'),
-          path.join(localAppData, 'Programs', 'Antigravity - Insiders', 'Antigravity - Insiders.exe')
-        ];
-        const existingExe = exeCandidates.find((exe) => fs.existsSync(exe)) || '';
-        if (existingExe) {
-          const ps = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-Item -LiteralPath '${existingExe.replace(/'/g, "''")}').VersionInfo.ProductVersion`;
+        const stableExe = resolveWin32HostExeFast({
+          channel: 'stable',
+          targetDir: ROOT_DIR,
+          configWin32HostExe: activeConfig.win32HostExe,
+          homeDir: home
+        }).exePath;
+        const insidersExe = resolveWin32HostExeFast({
+          channel: 'insiders',
+          targetDir: ROOT_DIR,
+          configWin32HostExe: activeConfig.win32HostExe,
+          homeDir: home
+        }).exePath;
+        if (stableExe || insidersExe) {
+          const ps = [
+            `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`,
+            `$ErrorActionPreference = 'SilentlyContinue'`,
+            `$s = ${stableExe ? `(Get-Item -LiteralPath '${stableExe.replace(/'/g, "''")}').VersionInfo.ProductVersion` : '$null'}`,
+            `$i = ${insidersExe ? `(Get-Item -LiteralPath '${insidersExe.replace(/'/g, "''")}').VersionInfo.ProductVersion` : '$null'}`,
+            `@{ stable = $s; insiders = $i } | ConvertTo-Json -Compress`
+          ].join('; ');
           const r = await execFileAsync(
             'powershell',
             ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
             3000
           );
           if (r.ok && r.stdout.trim()) {
-            detected = r.stdout.trim();
+            try {
+              const info = JSON.parse(r.stdout.trim());
+              if (typeof info.stable === 'string' && info.stable.trim()) detected.stable = info.stable.trim();
+              if (typeof info.insiders === 'string' && info.insiders.trim()) detected.insiders = info.insiders.trim();
+            } catch {}
           }
         }
       }
     } catch {}
-    cachedHostAppVersion = { version: detected, probedAt: Date.now(), promise: null };
+    cachedHostAppVersions = { versions: detected, probedAt: Date.now(), promise: null };
     return detected;
   })();
 
-  cachedHostAppVersion.promise = p;
+  cachedHostAppVersions.promise = p;
   return p;
 }
 
@@ -824,6 +1237,7 @@ function readUpdateCacheFromDisk() {
         typeof parsed.minAntigravityVersion === 'string' && parsed.minAntigravityVersion.trim()
           ? parsed.minAntigravityVersion.trim()
           : null,
+      minInsidersBuild: normalizeInsidersBuildFloor(parsed.minInsidersBuild),
       minNodeVersion:
         typeof parsed.minNodeVersion === 'string' && parsed.minNodeVersion.trim() ? parsed.minNodeVersion.trim() : null,
       hostAppVersion:
@@ -907,13 +1321,35 @@ function getPublicUpdateStatus() {
   }
   const currentVersion = getInstalledCurrentVersion();
   const latestVersion = updateCheckState.latestVersion || null;
-  const hostAppVersion = cachedHostAppVersion.version || updateCheckState.hostAppVersion || null;
   const minAntigravityVersion = updateCheckState.minAntigravityVersion || null;
+  const minInsidersBuild = updateCheckState.minInsidersBuild || null;
   const minNodeVersion = updateCheckState.minNodeVersion || null;
+  const hostEval = evaluateHostAppCompatibility({
+    channel: activeConfig?.channel || CLI_CHANNEL || 'auto',
+    channelVersions: cachedHostAppVersions.versions,
+    activeChannels: getAttachedHostChannels(),
+    fallbackVersion: updateCheckState.hostAppVersion || null,
+    minAntigravityVersion,
+    minInsidersBuild
+  });
+  const hostAppVersion = hostEval.version;
   const semverNewer = Boolean(latestVersion && isPatchUpdateNewer(currentVersion, latestVersion));
-  const hostCompatible = isPatchMinVersionSatisfied(hostAppVersion, minAntigravityVersion);
+  const hostCompatible = hostEval.compatible;
   const nodeCompatible = isPatchMinVersionSatisfied(process.versions.node, minNodeVersion);
   const incompatibleHost = Boolean(semverNewer && !hostCompatible);
+  const hostCompatibilityBlocker = incompatibleHost
+    ? {
+        channel:
+          hostEval.channel === 'insiders' || INSIDERS_TIMESTAMP_VER_RE.test(String(hostAppVersion || ''))
+            ? 'insiders'
+            : 'stable',
+        minimum:
+          hostEval.channel === 'insiders' || INSIDERS_TIMESTAMP_VER_RE.test(String(hostAppVersion || ''))
+            ? normalizeInsidersBuildFloor(minInsidersBuild) || DEFAULT_MIN_INSIDERS_BUILD
+            : minAntigravityVersion || '2.34.0',
+        current: hostAppVersion || null
+      }
+    : null;
   const incompatibleNode = Boolean(semverNewer && !nodeCompatible);
   const updateAvailable = Boolean(semverNewer && hostCompatible && nodeCompatible);
   const dismissedVersion = updateCheckState.dismissedVersion || null;
@@ -924,15 +1360,23 @@ function getPublicUpdateStatus() {
     !RUN_ONCE &&
     enabled &&
     minAntigravityVersion &&
-    cachedHostAppVersion.probedAt === 0 &&
-    !cachedHostAppVersion.promise
+    cachedHostAppVersions.probedAt === 0 &&
+    !cachedHostAppVersions.promise
   ) {
-    void resolveHostAppVersionAsync().then((ver) => {
-      if (ver && ver !== updateCheckState.hostAppVersion) {
-        updateCheckState.hostAppVersion = ver;
-        if (!daemonExiting && attachedTargets.size > 0) {
-          broadcastUpdateStatusToTargets(getPublicUpdateStatus());
-        }
+    void resolveHostAppVersionsAsync().then((versions) => {
+      const refreshed = evaluateHostAppCompatibility({
+        channel: activeConfig?.channel || CLI_CHANNEL || 'auto',
+        channelVersions: versions,
+        activeChannels: getAttachedHostChannels(),
+        fallbackVersion: updateCheckState.hostAppVersion || null,
+        minAntigravityVersion: updateCheckState.minAntigravityVersion || null,
+        minInsidersBuild: updateCheckState.minInsidersBuild || null
+      });
+      if (refreshed.version && refreshed.version !== updateCheckState.hostAppVersion) {
+        updateCheckState.hostAppVersion = refreshed.version;
+      }
+      if (!daemonExiting && attachedTargets.size > 0) {
+        broadcastUpdateStatusToTargets(getPublicUpdateStatus());
       }
     });
   }
@@ -942,6 +1386,7 @@ function getPublicUpdateStatus() {
     latestVersion,
     updateAvailable,
     incompatibleHost,
+    hostCompatibilityBlocker,
     incompatibleNode,
     hostAppVersion,
     minAntigravityVersion,
@@ -963,7 +1408,10 @@ function getPublicUpdateStatus() {
 function getUpdateStatusPreloadSig() {
   if (SAFE_MODE || activeConfig?.modules?.updateCheck === false) return 'off';
   const st = getPublicUpdateStatus();
-  return `${st.currentVersion || ''}|${st.latestVersion || ''}|${st.updateAvailable ? 1 : 0}|${st.dismissed ? 1 : 0}|${st.incompatibleHost ? 1 : 0}|${st.incompatibleNode ? 1 : 0}|${st.checkedAt || ''}|${st.checking ? 1 : 0}|${st.upgrading ? 1 : 0}|${st.upgradeError || ''}`;
+  const blocker = st.hostCompatibilityBlocker
+    ? `${st.hostCompatibilityBlocker.channel || ''}:${st.hostCompatibilityBlocker.minimum || ''}:${st.hostCompatibilityBlocker.current || ''}`
+    : '';
+  return `${st.currentVersion || ''}|${st.latestVersion || ''}|${st.updateAvailable ? 1 : 0}|${st.dismissed ? 1 : 0}|${st.incompatibleHost ? 1 : 0}|${blocker}|${st.incompatibleNode ? 1 : 0}|${st.hostAppVersion || ''}|${st.minAntigravityVersion || ''}|${updateCheckState.minInsidersBuild || ''}|${st.minNodeVersion || ''}|${st.checkedAt || ''}|${st.checking ? 1 : 0}|${st.upgrading ? 1 : 0}|${st.upgradeError || ''}`;
 }
 
 function broadcastUpdateStatusToTargets(statusPayload) {
@@ -1227,6 +1675,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
               typeof parsed.minAntigravityVersion === 'string' && parsed.minAntigravityVersion.trim()
                 ? parsed.minAntigravityVersion.trim()
                 : null,
+            minInsidersBuild: normalizeInsidersBuildFloor(parsed.minInsidersBuild),
             minNodeVersion:
               typeof parsed.minNodeVersion === 'string' && parsed.minNodeVersion.trim()
                 ? parsed.minNodeVersion.trim()
@@ -1242,7 +1691,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
 
     const r2Url = loopbackCfg ? loopbackCfg.r2Url : UPDATE_OFFICIAL_R2_URL;
     const ghUrl = loopbackCfg ? loopbackCfg.ghUrl : UPDATE_OFFICIAL_GH_URL;
-    const hostVersionPromise = resolveHostAppVersionAsync().catch(() => null);
+    const hostVersionsPromise = resolveHostAppVersionsAsync({ force }).catch(() => null);
 
     const collected = [];
     const mirrorPromises = [
@@ -1282,13 +1731,22 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
       return false;
     }
 
-    const hostAppVersion = await hostVersionPromise;
+    const hostVersions = await hostVersionsPromise;
     const checkedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     const prevDismissed = updateCheckState.dismissedVersion || null;
     const minAntigravityVersion = resolved.minAntigravityVersion || null;
+    const minInsidersBuild = normalizeInsidersBuildFloor(resolved.minInsidersBuild);
     const minNodeVersion = resolved.minNodeVersion || null;
     const semverNewer = isPatchUpdateNewer(currentVersion, resolved.latestVersion);
-    const hostCompatible = isPatchMinVersionSatisfied(hostAppVersion, minAntigravityVersion);
+    const hostEval = evaluateHostAppCompatibility({
+      channel: activeConfig?.channel || CLI_CHANNEL || 'auto',
+      channelVersions: hostVersions,
+      activeChannels: getAttachedHostChannels(),
+      minAntigravityVersion,
+      minInsidersBuild
+    });
+    const hostAppVersion = hostEval.version;
+    const hostCompatible = hostEval.compatible;
     const nodeCompatible = isPatchMinVersionSatisfied(process.versions.node, minNodeVersion);
     const incompatibleHost = Boolean(semverNewer && !hostCompatible);
     const incompatibleNode = Boolean(semverNewer && !nodeCompatible);
@@ -1300,6 +1758,7 @@ async function checkForPatchUpdateAsync({ force = false } = {}) {
       latestVersion: resolved.latestVersion,
       updateAvailable,
       minAntigravityVersion,
+      ...(minInsidersBuild ? { minInsidersBuild } : {}),
       minNodeVersion,
       hostAppVersion,
       incompatibleHost,
@@ -1402,6 +1861,219 @@ function readUpgradeLogTailSummary(logPath) {
   }
 }
 
+function isRunnableNodeBinary(filePath, platform = process.platform, fsApi = fs) {
+  if (typeof filePath !== 'string' || !filePath || /[\0\r\n]/.test(filePath)) return false;
+  try {
+    const st = fsApi.statSync(filePath, { throwIfNoEntry: false });
+    if (!st || !st.isFile()) return false;
+    if (platform === 'win32') {
+      return /\.exe$/i.test(filePath);
+    }
+    if (typeof fsApi.accessSync === 'function') {
+      const xOk = fsApi.constants?.X_OK ?? fs.constants.X_OK;
+      fsApi.accessSync(filePath, xOk);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseNvmVersionDirName(name) {
+  const m = String(name || '').match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function isSameHomebrewFormulaCandidate(candPath, brewPrefix, formula, platform = process.platform, fsApi = fs) {
+  if (!candPath || !brewPrefix || !formula || typeof fsApi?.realpathSync !== 'function') return false;
+  try {
+    const realCand = String(fsApi.realpathSync(candPath) || '');
+    if (!realCand) return false;
+    let realPrefix = String(brewPrefix || '');
+    try {
+      realPrefix = String(fsApi.realpathSync(brewPrefix) || brewPrefix);
+    } catch {}
+    const expectedPrefix = `${realPrefix.replace(/\/+$/, '')}/Cellar/${formula}/`;
+    if (platform === 'darwin') {
+      return realCand.slice(0, expectedPrefix.length).toLowerCase() === expectedPrefix.toLowerCase();
+    }
+    return realCand.startsWith(expectedPrefix);
+  } catch {
+    return false;
+  }
+}
+
+function resolveUpgradeNodeExecPath({
+  execPath = process.execPath,
+  platform = process.platform,
+  home = os.homedir(),
+  env = process.env,
+  fsApi = fs
+} = {}) {
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  const delim = platform === 'win32' ? ';' : ':';
+  const nodeBinName = platform === 'win32' ? 'node.exe' : 'node';
+
+  const envExtra = env?.AG_STABLE_NODE_CANDIDATES
+    ? String(env.AG_STABLE_NODE_CANDIDATES)
+        .split(delim)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  let cellarBrewPrefix = '';
+  let cellarFormula = '';
+  const cellarCandidates = [];
+  const derivedManagerCandidates = [];
+  const normalizedExec = String(execPath || '');
+
+  if (platform === 'darwin' || platform === 'linux') {
+    const cellarMatch = normalizedExec.match(/^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/(node)$/i);
+    if (cellarMatch) {
+      cellarBrewPrefix = cellarMatch[1];
+      cellarFormula = cellarMatch[2];
+      const binName = cellarMatch[3];
+      if (cellarFormula.toLowerCase() !== 'node') {
+        cellarCandidates.push(pathMod.join(cellarBrewPrefix, 'opt', cellarFormula, 'bin', binName));
+        cellarCandidates.push(pathMod.join(cellarBrewPrefix, 'bin', binName));
+      } else {
+        cellarCandidates.push(pathMod.join(cellarBrewPrefix, 'bin', binName));
+        cellarCandidates.push(pathMod.join(cellarBrewPrefix, 'opt', cellarFormula, 'bin', binName));
+      }
+    }
+
+    const fnmMatch = normalizedExec.match(/^(.*\/\.?fnm)\/node-versions\/[^/]+\/installation\/bin\/(node)$/i);
+    if (fnmMatch) {
+      derivedManagerCandidates.push(pathMod.join(fnmMatch[1], 'aliases', 'default', 'bin', fnmMatch[2]));
+    }
+
+    const nvmMatch = normalizedExec.match(/^(.*\/\.nvm)\/versions\/node\/[^/]+\/bin\/(node)$/i);
+    if (nvmMatch) {
+      const nvmDir = nvmMatch[1];
+      const binName = nvmMatch[2];
+      derivedManagerCandidates.push(pathMod.join(nvmDir, 'current', 'bin', binName));
+      try {
+        const versionsDir = pathMod.join(nvmDir, 'versions', 'node');
+        if (typeof fsApi.readdirSync === 'function') {
+          const versions = fsApi
+            .readdirSync(versionsDir)
+            .map((entry) => ({ entry, parsed: parseNvmVersionDirName(entry) }))
+            .filter((item) => item.parsed)
+            .sort((a, b) => {
+              for (let i = 0; i < 3; i++) {
+                if (b.parsed[i] !== a.parsed[i]) return b.parsed[i] - a.parsed[i];
+              }
+              return 0;
+            });
+          for (const item of versions) {
+            derivedManagerCandidates.push(pathMod.join(versionsDir, item.entry, 'bin', binName));
+          }
+        }
+      } catch {}
+    }
+
+    const miseMatch = normalizedExec.match(/^(.*\/mise)\/installs\/node\/[^/]+\/bin\/(node)$/i);
+    if (miseMatch) {
+      derivedManagerCandidates.push(pathMod.join(miseMatch[1], 'shims', miseMatch[2]));
+    }
+
+    const asdfMatch = normalizedExec.match(/^(.*\/\.asdf)\/installs\/nodejs\/[^/]+\/bin\/(node)$/i);
+    if (asdfMatch) {
+      derivedManagerCandidates.push(pathMod.join(asdfMatch[1], 'shims', asdfMatch[2]));
+    }
+
+    const voltaMatch = normalizedExec.match(/^(.*)\/tools\/image\/node\/[^/]+\/bin\/(node)$/i);
+    if (voltaMatch) {
+      derivedManagerCandidates.push(pathMod.join(voltaMatch[1], 'bin', voltaMatch[2]));
+    }
+  } else if (platform === 'win32') {
+    const winFnmMatch = normalizedExec.match(
+      /^(.*[\\/]\.?fnm)[\\/]node-versions[\\/][^\\/]+[\\/]installation[\\/](node\.exe)$/i
+    );
+    if (winFnmMatch) {
+      derivedManagerCandidates.push(pathMod.join(winFnmMatch[1], 'aliases', 'default', winFnmMatch[2]));
+    }
+
+    const winVoltaMatch = normalizedExec.match(
+      /^(.*)[\\/]tools[\\/]image[\\/]node[\\/][^\\/]+[\\/](node\.exe)$/i
+    );
+    if (winVoltaMatch) {
+      derivedManagerCandidates.push(pathMod.join(winVoltaMatch[1], 'bin', winVoltaMatch[2]));
+    }
+  }
+
+  // 常驻 daemon 从 Homebrew 版本化 Cellar 路径运行时，优先解析回同公式稳定软链：
+  // 既避免 `brew upgrade node && brew cleanup` 后旧路径被删导致 ENOENT，
+  // 也避免 `HOMEBREW_NO_INSTALL_CLEANUP=1` 时子进程仍沿用旧 Cellar 导致 plist 退化，
+  // 同时通过 realpathSync 核验候选确实属于同一 Cellar/<formula>/，防止被跨公式软链（如 node@20）劫持降级。
+  if (cellarCandidates.length > 0) {
+    for (const cand of envExtra) {
+      if (isRunnableNodeBinary(cand, platform, fsApi)) return cand;
+    }
+    for (const cand of cellarCandidates) {
+      if (
+        isRunnableNodeBinary(cand, platform, fsApi) &&
+        isSameHomebrewFormulaCandidate(cand, cellarBrewPrefix, cellarFormula, platform, fsApi)
+      ) {
+        return cand;
+      }
+    }
+  }
+
+  if (isRunnableNodeBinary(execPath, platform, fsApi)) {
+    return execPath;
+  }
+
+  const rawPathEnv = platform === 'win32' ? env?.Path || env?.PATH || '' : env?.PATH || '';
+  const pathCandidates = String(rawPathEnv)
+    .split(delim)
+    .map((dir) => dir.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean)
+    .map((dir) => pathMod.join(dir, nodeBinName));
+
+  const staticCandidates =
+    platform === 'darwin'
+      ? [
+          '/opt/homebrew/bin/node',
+          '/usr/local/bin/node',
+          '/opt/homebrew/opt/node/bin/node',
+          '/usr/local/opt/node/bin/node',
+          '/opt/homebrew/opt/node@24/bin/node',
+          '/opt/homebrew/opt/node@22/bin/node',
+          pathMod.join(home, 'Library', 'Application Support', 'fnm', 'aliases', 'default', 'bin', 'node'),
+          pathMod.join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin', 'node'),
+          pathMod.join(home, '.volta', 'bin', 'node')
+        ]
+      : platform === 'linux'
+        ? [
+            '/home/linuxbrew/.linuxbrew/bin/node',
+            '/home/linuxbrew/.linuxbrew/opt/node/bin/node',
+            '/usr/local/bin/node',
+            '/usr/bin/node',
+            pathMod.join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin', 'node'),
+            pathMod.join(home, '.volta', 'bin', 'node')
+          ]
+        : [
+            ...(env?.NVM_SYMLINK ? [pathMod.join(env.NVM_SYMLINK, 'node.exe')] : []),
+            pathMod.join(env?.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+            pathMod.join(env?.['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
+            pathMod.join(env?.LOCALAPPDATA || pathMod.join(home, 'AppData', 'Local'), 'Programs', 'nodejs', 'node.exe'),
+            pathMod.join(home, '.volta', 'bin', 'node.exe')
+          ];
+
+  const seen = new Set();
+  for (const cand of [...envExtra, ...cellarCandidates, ...derivedManagerCandidates, ...pathCandidates, ...staticCandidates]) {
+    if (!cand || seen.has(cand)) continue;
+    seen.add(cand);
+    if (isRunnableNodeBinary(cand, platform, fsApi)) {
+      return cand;
+    }
+  }
+
+  return execPath;
+}
+
 function triggerInPlaceHotUpgradeAsync() {
   if (SAFE_MODE || RUN_ONCE || daemonExiting) return false;
   if (activeConfig?.modules?.updateCheck === false) return false;
@@ -1412,7 +2084,11 @@ function triggerInPlaceHotUpgradeAsync() {
 
   const statusNow = getPublicUpdateStatus();
   if (statusNow.incompatibleHost && statusNow.minAntigravityVersion) {
-    lastUpgradeError = `Antigravity >= ${statusNow.minAntigravityVersion} required (current: ${statusNow.hostAppVersion || 'unknown'})`;
+    lastUpgradeError = formatHostIncompatibleError(
+      statusNow.hostAppVersion,
+      statusNow.minAntigravityVersion,
+      updateCheckState.minInsidersBuild
+    );
     broadcastUpdateStatusToTargets(getPublicUpdateStatus());
     return false;
   }
@@ -1442,9 +2118,18 @@ function triggerInPlaceHotUpgradeAsync() {
     logFd = null;
   }
 
+  const upgradeNodeExec = resolveUpgradeNodeExecPath();
+  if (upgradeNodeExec !== process.execPath) {
+    try {
+      logDaemonEvent(
+        `[Update] Resolved hot-upgrade Node runtime ${upgradeNodeExec} (process.execPath=${process.execPath})`
+      );
+    } catch {}
+  }
+
   let child = null;
   try {
-    child = spawn(process.execPath, [installScript, 'upgrade', '--target-dir', ROOT_DIR], {
+    child = spawn(upgradeNodeExec, [installScript, 'upgrade', '--target-dir', ROOT_DIR], {
       cwd: ROOT_DIR,
       detached: true,
       windowsHide: true,
@@ -1615,6 +2300,7 @@ let activeConfig = {
     composerWaxSeal: true,
     perfShield: true,
     perfShieldContain: false,
+    cjkTildeFix: true,
     contextMenu: true,
     updateCheck: true,
     deadlockHealer: true,
@@ -1626,6 +2312,7 @@ let activeConfig = {
   },
   themeVars: {},
   darkThemeVars: {},
+  win32HostExe: null,
   allowedOrigins: [
     'http://127.0.0.1',
     'https://127.0.0.1',
@@ -1976,6 +2663,1651 @@ function persistUiLangToUserConfig(rawUiLang, skipNewDocSync = false) {
     } catch {}
     logDaemonEvent(`persistUiLang error: ${err?.message || err}`);
     return false;
+  }
+}
+
+function normalizeMetricsOfficialBtnEnabledValue(rawVal) {
+  if (typeof rawVal === 'boolean') return rawVal;
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'off' || s === 'no') return false;
+  return true;
+}
+
+function broadcastMetricsOfficialBtnEnabledToTargets(rawEnabled, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const wantEnabled = normalizeMetricsOfficialBtnEnabledValue(rawEnabled);
+  if (activeConfig.modules && typeof activeConfig.modules === 'object') {
+    activeConfig.modules.metricsOfficialBtn = wantEnabled;
+  }
+  const expr = `window.__ag_set_host_metrics_official_btn_enabled && window.__ag_set_host_metrics_official_btn_enabled(${JSON.stringify(wantEnabled)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistMetricsOfficialBtnEnabledToUserConfig(rawEnabled, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const wantEnabled = normalizeMetricsOfficialBtnEnabledValue(rawEnabled);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-mob-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true });
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistMetricsOfficialBtnEnabled skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    const curModules =
+      currentObj.modules && typeof currentObj.modules === 'object' && !Array.isArray(currentObj.modules)
+        ? currentObj.modules
+        : {};
+    if (curModules.metricsOfficialBtn === wantEnabled && 'metricsOfficialBtn' in curModules) {
+      return true;
+    }
+    const nextModules = Object.assign({ metricsOfficialBtn: wantEnabled }, curModules, {
+      metricsOfficialBtn: wantEnabled
+    });
+    const updatedObj = {};
+    let inserted = false;
+    for (const [k, v] of Object.entries(currentObj)) {
+      if (k === 'modules') {
+        updatedObj.modules = nextModules;
+        inserted = true;
+      } else {
+        updatedObj[k] = v;
+      }
+    }
+    if (!inserted) {
+      updatedObj.modules = nextModules;
+    }
+    atomicWriteTextFileSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistMetricsOfficialBtnEnabled error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function normalizeQuotaBarEnabledValue(rawVal) {
+  if (typeof rawVal === 'boolean') return rawVal;
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  if (s === 'false' || s === '0' || s === 'off' || s === 'no') return false;
+  return true;
+}
+
+function broadcastQuotaBarEnabledToTargets(rawEnabled, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const wantEnabled = normalizeQuotaBarEnabledValue(rawEnabled);
+  if (activeConfig.modules && typeof activeConfig.modules === 'object') {
+    activeConfig.modules.quotaBar = wantEnabled;
+  }
+  syncQuotaSmartRefreshGateState();
+  const expr = `window.__ag_set_host_quota_bar_enabled && window.__ag_set_host_quota_bar_enabled(${JSON.stringify(wantEnabled)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistQuotaBarEnabledToUserConfig(rawEnabled, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const wantEnabled = normalizeQuotaBarEnabledValue(rawEnabled);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-qb-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true });
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistQuotaBarEnabled skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    const curModules =
+      currentObj.modules && typeof currentObj.modules === 'object' && !Array.isArray(currentObj.modules)
+        ? currentObj.modules
+        : {};
+    if (curModules.quotaBar === wantEnabled && 'quotaBar' in curModules) {
+      return true;
+    }
+    const nextModules = Object.assign({ quotaBar: wantEnabled }, curModules, { quotaBar: wantEnabled });
+    const updatedObj = {};
+    let inserted = false;
+    for (const [k, v] of Object.entries(currentObj)) {
+      if (k === 'modules') {
+        updatedObj.modules = nextModules;
+        inserted = true;
+      } else {
+        updatedObj[k] = v;
+      }
+    }
+    if (!inserted) {
+      updatedObj.modules = nextModules;
+    }
+    atomicWriteTextFileSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistQuotaBarEnabled error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function normalizeQuotaSmartRefreshValue(rawVal) {
+  if (rawVal === null || typeof rawVal === 'object') return false;
+  if (rawVal === true || rawVal === 1) return true;
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'on' || s === 'yes';
+}
+
+function broadcastQuotaSmartRefreshToTargets(rawEnabled, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const wantEnabled = SAFE_MODE ? false : normalizeQuotaSmartRefreshValue(rawEnabled);
+  activeConfig.quotaBarSmartRefresh = wantEnabled;
+  syncQuotaSmartRefreshGateState();
+  const expr = `window.__ag_set_host_quota_smart_refresh && window.__ag_set_host_quota_smart_refresh(${JSON.stringify(wantEnabled)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (wantEnabled && entry.type === 'page' && entry.syncMetricsForSession) {
+      tasks.push(entry.syncMetricsForSession(true).catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistQuotaSmartRefreshToUserConfig(rawEnabled, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const wantEnabled = normalizeQuotaSmartRefreshValue(rawEnabled);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-qbsr-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true });
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistQuotaSmartRefresh skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    if (
+      normalizeQuotaSmartRefreshValue(currentObj.quotaBarSmartRefresh) === wantEnabled &&
+      'quotaBarSmartRefresh' in currentObj
+    ) {
+      return true;
+    }
+    const updatedObj = Object.assign({}, currentObj, { quotaBarSmartRefresh: wantEnabled });
+    atomicWriteTextFileSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistQuotaSmartRefresh error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+function normalizeTokenIconStyleValue(rawVal) {
+  const s = String(rawVal ?? '').trim().toLowerCase();
+  if (s === 'color' || s === 'colorful' || s === 'colour' || s === '彩色') {
+    return 'color';
+  }
+  return 'monochrome';
+}
+
+function broadcastTokenIconStyleToTargets(rawStyle, excludeTargetId = null) {
+  if (!activeConfig.enabled) return;
+  const normStyle = normalizeTokenIconStyleValue(rawStyle);
+  activeConfig.tokenIconStyle = normStyle;
+  const expr = `window.__ag_set_host_token_icon_style && window.__ag_set_host_token_icon_style(${JSON.stringify(normStyle)}, false)`;
+  const tasks = [];
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed) continue;
+    if (entry.updateNewDocScript) {
+      tasks.push(entry.updateNewDocScript().catch(() => {}));
+    }
+    if (!excludeTargetId || id !== excludeTargetId) {
+      if (entry.send && entry.type !== 'iframe') {
+        tasks.push(entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {}));
+      }
+    }
+  }
+  if (tasks.length > 0) {
+    void Promise.allSettled(tasks);
+  }
+}
+
+function persistTokenIconStyleToUserConfig(rawStyle, skipNewDocSync = false) {
+  if (SAFE_MODE) return false;
+  const normStyle = normalizeTokenIconStyleValue(rawStyle);
+  const cfgPath = path.join(USER_DIR, 'config.json');
+  const tmpPath = `${cfgPath}.tmp-${process.pid}-ti-${++cfgWriteSeq}`;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true });
+    let currentObj = {};
+    if (fs.existsSync(cfgPath)) {
+      let parsed = null;
+      try {
+        const rawText = fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        logDaemonEvent(`persistTokenIconStyle skipped: user/config.json unreadable (${parseErr?.message || parseErr})`);
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return false;
+      }
+      currentObj = parsed;
+    }
+    if (normalizeTokenIconStyleValue(currentObj.tokenIconStyle) === normStyle && 'tokenIconStyle' in currentObj) {
+      return true;
+    }
+    const updatedObj = Object.assign({}, currentObj, { tokenIconStyle: normStyle });
+    atomicWriteTextFileSync(tmpPath, cfgPath, `${JSON.stringify(updatedObj, null, 2)}\n`);
+    if (rebuildBundleIfNeeded({ fromUiPersist: true }) && !skipNewDocSync) {
+      const tasks = [];
+      for (const [, entry] of attachedTargets.entries()) {
+        if (entry?.hostConfirmed && entry.updateNewDocScript) {
+          tasks.push(entry.updateNewDocScript().catch(() => {}));
+        }
+      }
+      if (tasks.length > 0) void Promise.allSettled(tasks);
+    }
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    logDaemonEvent(`persistTokenIconStyle error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+let cachedOfficialAgyBinary = null;
+let inFlightOfficialQuotaPromise = null;
+let lastOfficialQuotaResult = null;
+let lastOfficialQuotaSuccessMs = 0;
+let lastOfficialQuotaFastFailResult = null;
+let lastOfficialQuotaFastFailMs = 0;
+const OFFICIAL_QUOTA_COOLDOWN_MS = 15000;
+const OFFICIAL_QUOTA_FAST_FAIL_COOLDOWN_MS = 4000;
+const OFFICIAL_QUOTA_TIMEOUT_MS = 16000;
+
+const QUOTA_RESERVOIR_WEIGHT_THRESHOLD = 60000;
+const QUOTA_RESERVOIR_CALLS_THRESHOLD = 8;
+const QUOTA_RESERVOIR_IDLE_SETTLE_MS = 8000;
+const QUOTA_SMART_AUTO_COOLDOWN_MS = 180000;
+const QUOTA_COLD_BOOT_STALE_SEC = 90;
+const QUOTA_COLD_BOOT_DELAY_MS = 2500;
+const QUOTA_SESSION_EMPTY_RESET_MS = 5000;
+const QUOTA_RESET_SETTLE_SEC = 5;
+const QUOTA_AUTO_FAIL_BACKOFF_MS = 120000;
+const QUOTA_CASCADE_BASELINE_CAP = 128;
+
+const quotaCascadeBaselines = new Map();
+const targetQuotaVisibility = new Map();
+const targetQuotaDraining = new Map();
+const quotaReservoirState = {
+  coldBootGateWasOpen: false,
+  gateWasOpen: false,
+  hadActiveHostSession: false,
+  emptyHostTargetsSinceMs: 0,
+  accumulatedWeight: 0,
+  accumulatedCalls: 0,
+  armed: false,
+  lastActivityMs: 0,
+  knownCachedUpdatedAtSec: 0,
+  knownResetSecs: new Set(),
+  lastTriggeredResetSec: 0,
+  pendingColdBoot: false,
+  coldBootEvaluated: false,
+  coldBootTimer: null,
+  settleTimer: null,
+  resetTimer: null,
+  lastAutoFailMs: 0,
+  autoHardBlockedCode: null,
+  autoRefreshInFlight: false
+};
+
+function isOfficialAgyExecutable(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile()) return false;
+    if (process.platform === 'win32') {
+      if (!/\.(exe|cmd|bat)$/i.test(filePath)) return false;
+      // Reject `%` / `"` in .cmd/.bat paths so cmd.exe /d /s /c never expands %VAR% or breaks quoting
+      if (/\.(cmd|bat)$/i.test(filePath) && /[%"]/.test(filePath)) return false;
+      return true;
+    }
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function canonicalAgyPathKey(filePath) {
+  let resolved = path.resolve(filePath);
+  try {
+    resolved = fs.realpathSync(resolved);
+  } catch {}
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function resolveOfficialAgyCandidates() {
+  const home = os.homedir();
+  const rawCandidates = [];
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    // Priority 1: standalone official agy CLI (%LOCALAPPDATA%\agy\bin)
+    rawCandidates.push(
+      path.join(localAppData, 'agy', 'bin', 'agy.exe'),
+      path.join(localAppData, 'agy', 'bin', 'agy.cmd')
+    );
+    // Priority 2: host-installed Antigravity directories (stable before insiders when channel=auto)
+    try {
+      const tryChs =
+        activeConfig?.channel === 'insiders'
+          ? ['insiders']
+          : activeConfig?.channel === 'stable'
+            ? ['stable']
+            : ['stable', 'insiders'];
+      for (const ch of tryChs) {
+        const hostRes = resolveWin32HostExeFast({
+          channel: ch,
+          targetDir: ROOT_DIR,
+          configWin32HostExe: activeConfig?.win32HostExe || null,
+          writeCache: false,
+          homeDir: home
+        });
+        if (hostRes?.exePath) {
+          const hostDir = path.dirname(hostRes.exePath);
+          rawCandidates.push(
+            path.join(hostDir, 'bin', 'agy.exe'),
+            path.join(hostDir, 'bin', 'agy.cmd'),
+            path.join(hostDir, 'resources', 'bin', 'agy.exe'),
+            path.join(hostDir, 'resources', 'bin', 'agy.cmd')
+          );
+        }
+      }
+    } catch {}
+    // Priority 3: standard fallback locations
+    rawCandidates.push(
+      path.join(localAppData, 'Programs', 'Antigravity', 'bin', 'agy.exe'),
+      path.join(localAppData, 'Programs', 'Antigravity', 'resources', 'bin', 'agy.exe'),
+      path.join(home, '.local', 'bin', 'agy.exe'),
+      path.join(appData, 'npm', 'agy.cmd')
+    );
+  } else {
+    rawCandidates.push(
+      path.join(home, '.local', 'bin', 'agy'),
+      '/opt/homebrew/bin/agy',
+      '/usr/local/bin/agy',
+      '/usr/bin/agy',
+      path.join(home, '.npm-global', 'bin', 'agy'),
+      path.join(home, '.bun', 'bin', 'agy'),
+      path.join(home, '.volta', 'bin', 'agy'),
+      path.join(home, '.asdf', 'shims', 'agy')
+    );
+  }
+  const pathEnv = String(process.env.PATH || process.env.Path || '');
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const names = process.platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy.bat'] : ['agy'];
+  for (const dir of pathEnv.split(sep)) {
+    const d = dir.trim().replace(/^"+|"+$/g, '');
+    if (!d) continue;
+    for (const n of names) {
+      rawCandidates.push(path.join(d, n));
+    }
+  }
+  const seen = new Set();
+  const valid = [];
+  for (const cand of rawCandidates) {
+    if (!isOfficialAgyExecutable(cand)) continue;
+    const key = canonicalAgyPathKey(cand);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    valid.push({ cmd: cand, bare: false, key });
+  }
+  if (valid.length === 0) {
+    return [{ cmd: process.platform === 'win32' ? 'agy.exe' : 'agy', bare: true, key: '__bare__' }];
+  }
+  return valid;
+}
+
+function resolveOfficialAgyBinary() {
+  if (cachedOfficialAgyBinary && !cachedOfficialAgyBinary.bare && isOfficialAgyExecutable(cachedOfficialAgyBinary.cmd)) {
+    return cachedOfficialAgyBinary;
+  }
+  return resolveOfficialAgyCandidates()[0];
+}
+
+function parseOfficialAgyResetEpochSec(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return null;
+  const sec = Math.floor(ms / 1000);
+  if (sec <= 86400) return null;
+  return sec;
+}
+
+function normalizeOfficialAgyUsagePayload(parsed) {
+  if (!parsed || typeof parsed !== 'object') {
+    throw Object.assign(new Error('Invalid JSON output from agy usage'), { code: 'cli_parse_error' });
+  }
+  if (parsed.status && String(parsed.status).toUpperCase() !== 'SUCCESS') {
+    throw Object.assign(new Error(String(parsed.error || parsed.response || `agy usage status ${parsed.status}`)), {
+      code: 'cli_status_error'
+    });
+  }
+  const data = parsed?.command?.data || parsed?.data || parsed;
+  const rawGroups = Array.isArray(data?.groups) ? data.groups : [];
+  const groups = rawGroups.map((g) => ({
+    displayName: String(g?.name || g?.displayName || 'Quota').trim() || 'Quota',
+    buckets: Array.isArray(g?.buckets)
+      ? g.buckets.map((b) => {
+          const remRaw =
+            b?.remaining_fraction !== undefined
+              ? b.remaining_fraction
+              : b?.remainingFraction !== undefined
+                ? b.remainingFraction
+                : null;
+          const remNum = typeof remRaw === 'number' ? remRaw : Number(remRaw);
+          return {
+            bucketId: String(b?.id || b?.bucketId || ''),
+            displayName: String(b?.name || b?.displayName || ''),
+            window: String(b?.window || ''),
+            remainingFraction: Number.isFinite(remNum) ? Math.max(0, Math.min(1, remNum)) : null,
+            resetSec: parseOfficialAgyResetEpochSec(b?.reset_time || b?.resetTime)
+          };
+        })
+      : []
+  }));
+  return {
+    ok: true,
+    source: 'agy-cli',
+    updatedAtSec: Math.floor(Date.now() / 1000),
+    groups
+  };
+}
+
+function parseOfficialAgyUsagePayload(stdoutText) {
+  const trimmed = String(stdoutText || '').trim();
+  if (!trimmed) {
+    throw Object.assign(new Error('Empty response from agy usage'), { code: 'cli_empty' });
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (lastBrace >= 0) {
+      for (let idx = trimmed.indexOf('{'); idx >= 0 && idx < lastBrace; idx = trimmed.indexOf('{', idx + 1)) {
+        try {
+          parsed = JSON.parse(trimmed.slice(idx, lastBrace + 1));
+          break;
+        } catch {}
+      }
+    }
+  }
+  return normalizeOfficialAgyUsagePayload(parsed);
+}
+
+function classifyOfficialAgyExecError(err, stdout, stderr, timedOut = false) {
+  const stderrStr = String(stderr || '').trim();
+  const stdoutStr = String(stdout || '').trim();
+  let stdoutIsJson = false;
+  if (stdoutStr.startsWith('{') && stdoutStr.endsWith('}')) {
+    try {
+      const p = JSON.parse(stdoutStr);
+      if (p && typeof p === 'object') stdoutIsJson = true;
+    } catch {}
+  }
+  // Avoid scanning valid JSON stdout so message payloads never misclassify as CLI usage/outdated errors
+  const outLower = (stdoutIsJson ? stderrStr : `${stderrStr} ${stdoutStr}`).toLowerCase();
+  const combinedLower = `${String(err?.message || '')} ${outLower}`.toLowerCase();
+  if (err?.code === 'ENOENT') {
+    return { errorCode: 'cli_not_found', error: String(stderrStr || err.message || 'cli_not_found').trim().slice(0, 240) };
+  }
+  if (timedOut || err?.killed || err?.signal === 'SIGTERM' || combinedLower.includes('timed out')) {
+    return { errorCode: 'cli_timeout', error: String(stderrStr || err.message || 'cli_timeout').trim().slice(0, 240) };
+  }
+  const isOutdated =
+    outLower.includes('unexpected argument') ||
+    outLower.includes('unknown command') ||
+    outLower.includes('unknown subcommand') ||
+    outLower.includes('unrecognized subcommand') ||
+    outLower.includes('unrecognized option') ||
+    outLower.includes('unknown flag') ||
+    outLower.includes('flag provided but not defined');
+  if (isOutdated) {
+    return { errorCode: 'cli_outdated', error: String(stderrStr || err.message || 'cli_outdated').trim().slice(0, 240) };
+  }
+  if (/not logged in|please (?:log ?in|sign in)|unauthenticated|not signed in|authentication required/i.test(outLower)) {
+    return { errorCode: 'cli_not_logged_in', error: String(stderrStr || err.message || 'cli_not_logged_in').trim().slice(0, 240) };
+  }
+  return { errorCode: 'cli_error', error: String(stderrStr || err?.message || 'cli_error').trim().slice(0, 240) };
+}
+
+function tryParseEarlyOfficialAgyUsagePayload(stdoutText) {
+  const trimmed = String(stdoutText || '').trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  if (String(parsed.status || '').toUpperCase() !== 'SUCCESS') return null;
+  try {
+    const result = normalizeOfficialAgyUsagePayload(parsed);
+    return result.groups.length > 0 ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+const OFFICIAL_QUOTA_DRAIN_GRACE_MS = 6500;
+const OFFICIAL_QUOTA_SIGKILL_ESCALATE_MS = 1500;
+const OFFICIAL_QUOTA_EXIT_PIPE_FLUSH_MS = 250;
+let drainingOfficialAgyState = null;
+
+async function waitForDrainingOfficialAgyChild() {
+  const current = drainingOfficialAgyState;
+  if (!current || !current.promise) return;
+  let capTimer = null;
+  try {
+    await Promise.race([
+      current.promise,
+      new Promise((r) => {
+        capTimer = setTimeout(() => {
+          capTimer = null;
+          try {
+            current.kill?.();
+          } catch {}
+          if (drainingOfficialAgyState === current) {
+            drainingOfficialAgyState = null;
+          }
+          r();
+        }, OFFICIAL_QUOTA_DRAIN_GRACE_MS + OFFICIAL_QUOTA_SIGKILL_ESCALATE_MS + 500);
+      })
+    ]);
+  } catch {} finally {
+    if (capTimer) clearTimeout(capTimer);
+  }
+}
+
+function createSafeUtf8ChunkDecoder() {
+  if (typeof StringDecoder === 'function') {
+    const dec = new StringDecoder('utf8');
+    return {
+      write: (buf) => dec.write(buf),
+      end: () => dec.end()
+    };
+  }
+  return {
+    write: (buf) => buf.toString('utf8'),
+    end: () => ''
+  };
+}
+
+async function execOfficialAgyBinaryOnce(bin) {
+  await waitForDrainingOfficialAgyChild();
+  return new Promise((resolve) => {
+    const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin.cmd);
+    const exe = isWinCmd ? process.env.ComSpec || 'cmd.exe' : bin.cmd;
+    // With cmd /d /s /c + windowsVerbatimArguments, outer quotes are stripped leaving `"<path>" usage --json` intact even with spaces or CJK chars
+    const args = isWinCmd ? ['/d', '/s', '/c', `""${bin.cmd}" usage --json"`] : ['usage', '--json'];
+    const env = { ...process.env, NO_COLOR: '1', AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
+    if (process.platform === 'darwin' || process.platform === 'linux') {
+      const home = os.homedir();
+      const extraPaths = [
+        path.join(home, '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        path.join(home, '.npm-global', 'bin'),
+        path.join(home, '.bun', 'bin')
+      ];
+      const existing = String(env.PATH || '');
+      const existingSet = new Set(existing.split(':').filter(Boolean));
+      const missing = extraPaths.filter((p) => !existingSet.has(p));
+      if (missing.length > 0) {
+        env.PATH = [...missing, existing].filter(Boolean).join(':');
+      }
+    }
+    const maxBuffer = 2 * 1024 * 1024;
+    const stdoutDecoder = createSafeUtf8ChunkDecoder();
+    const stderrDecoder = createSafeUtf8ChunkDecoder();
+    let settled = false;
+    let finalized = false;
+    let timedOut = false;
+    let maxBufferExceeded = false;
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let drainGraceTimer = null;
+    let sigkillTimer = null;
+    let exitPipeTimer = null;
+    let resolveDrain = null;
+    const drainPromise = new Promise((r) => {
+      resolveDrain = r;
+    });
+
+    const child = spawn(exe, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env,
+      ...(isWinCmd ? { windowsVerbatimArguments: true } : {})
+    });
+
+    const destroyChildPipes = () => {
+      try {
+        child.stdout?.destroy();
+      } catch {}
+      try {
+        child.stderr?.destroy();
+      } catch {}
+    };
+
+    const killChildTree = () => {
+      destroyChildPipes();
+      if (process.platform === 'win32' && child?.pid) {
+        try {
+          const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore'
+          });
+          killer.unref();
+        } catch {}
+      }
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      if (!finalized && !sigkillTimer) {
+        sigkillTimer = setTimeout(() => {
+          sigkillTimer = null;
+          destroyChildPipes();
+          try {
+            child.kill('SIGKILL');
+          } catch {}
+          finalizeDrain();
+          if (!settled) {
+            const err = Object.assign(new Error('agy usage terminated by SIGKILL'), {
+              code: null,
+              signal: 'SIGKILL',
+              killed: true
+            });
+            const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+            settle({
+              ok: false,
+              errorCode: classified.errorCode,
+              error: classified.error,
+              binaryPath: bin.cmd
+            });
+          }
+        }, OFFICIAL_QUOTA_SIGKILL_ESCALATE_MS);
+        if (typeof sigkillTimer.unref === 'function') sigkillTimer.unref();
+      }
+    };
+
+    const finalizeDrain = () => {
+      if (finalized) return;
+      finalized = true;
+      if (drainGraceTimer) {
+        clearTimeout(drainGraceTimer);
+        drainGraceTimer = null;
+      }
+      if (sigkillTimer) {
+        clearTimeout(sigkillTimer);
+        sigkillTimer = null;
+      }
+      if (exitPipeTimer) {
+        clearTimeout(exitPipeTimer);
+        exitPipeTimer = null;
+      }
+      if (drainingOfficialAgyState && drainingOfficialAgyState.promise === drainPromise) {
+        drainingOfficialAgyState = null;
+      }
+      if (resolveDrain) {
+        const r = resolveDrain;
+        resolveDrain = null;
+        r();
+      }
+    };
+
+    const finishFromExitOrClose = (code, signal) => {
+      clearTimeout(killTimer);
+      finalizeDrain();
+      if (settled) return;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+      if (timedOut || maxBufferExceeded || code !== 0 || signal) {
+        const msg = maxBufferExceeded
+          ? 'agy usage stdout exceeded maxBuffer'
+          : signal
+            ? `agy usage terminated by ${signal}`
+            : `agy usage exited with code ${code}`;
+        const err = Object.assign(new Error(msg), {
+          code,
+          signal,
+          killed: Boolean(timedOut || signal)
+        });
+        const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+        settle({
+          ok: false,
+          errorCode: classified.errorCode,
+          error: classified.error,
+          binaryPath: bin.cmd
+        });
+        return;
+      }
+      try {
+        const parsed = parseOfficialAgyUsagePayload(stdout);
+        settle(Object.assign(parsed, { binaryPath: bin.cmd }));
+      } catch (parseErr) {
+        settle({
+          ok: false,
+          errorCode: parseErr?.code || 'cli_parse_error',
+          error: String(parseErr?.message || parseErr).slice(0, 240),
+          binaryPath: bin.cmd
+        });
+      }
+    };
+
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const onStdoutData = (chunk) => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > maxBuffer) {
+        maxBufferExceeded = true;
+        killChildTree();
+        return;
+      }
+      stdout += stdoutDecoder.write(chunk);
+      const early = tryParseEarlyOfficialAgyUsagePayload(stdout);
+      if (early) {
+        clearTimeout(killTimer);
+        child.stdout?.off('data', onStdoutData);
+        child.stderr?.off('data', onStderrData);
+        stdout = '';
+        stderr = '';
+        if (!finalized) {
+          drainingOfficialAgyState = { promise: drainPromise, kill: killChildTree };
+          drainGraceTimer = setTimeout(() => {
+            drainGraceTimer = null;
+            killChildTree();
+          }, OFFICIAL_QUOTA_DRAIN_GRACE_MS);
+          if (typeof drainGraceTimer.unref === 'function') drainGraceTimer.unref();
+        }
+        child.stdout?.resume();
+        child.stderr?.resume();
+        if (typeof child.stdout?.unref === 'function') child.stdout.unref();
+        if (typeof child.stderr?.unref === 'function') child.stderr.unref();
+        if (typeof child.unref === 'function') child.unref();
+        settle(Object.assign(early, { binaryPath: bin.cmd }));
+      }
+    };
+
+    const onStderrData = (chunk) => {
+      if (settled) return;
+      if (stderrBytes >= maxBuffer) return;
+      const remaining = maxBuffer - stderrBytes;
+      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      stderrBytes += slice.length;
+      stderr += stderrDecoder.write(slice);
+    };
+
+    child.stdout?.on('data', onStdoutData);
+    child.stderr?.on('data', onStderrData);
+
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      killChildTree();
+    }, OFFICIAL_QUOTA_TIMEOUT_MS);
+    if (typeof killTimer.unref === 'function') killTimer.unref();
+
+    child.on('error', (err) => {
+      clearTimeout(killTimer);
+      destroyChildPipes();
+      finalizeDrain();
+      if (settled) return;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+      const classified = classifyOfficialAgyExecError(err, stdout, stderr, timedOut);
+      settle({
+        ok: false,
+        errorCode: classified.errorCode,
+        error: classified.error,
+        binaryPath: bin.cmd
+      });
+    });
+
+    child.on('exit', (code, signal) => {
+      clearTimeout(killTimer);
+      if (settled) {
+        destroyChildPipes();
+        finalizeDrain();
+        return;
+      }
+      if (!exitPipeTimer) {
+        exitPipeTimer = setTimeout(() => {
+          exitPipeTimer = null;
+          destroyChildPipes();
+          finishFromExitOrClose(code, signal);
+        }, OFFICIAL_QUOTA_EXIT_PIPE_FLUSH_MS);
+        if (typeof exitPipeTimer.unref === 'function') exitPipeTimer.unref();
+      }
+    });
+
+    child.on('close', (code, signal) => {
+      destroyChildPipes();
+      finishFromExitOrClose(code, signal);
+    });
+  });
+}
+
+async function execOfficialAgyUsageOnce() {
+  const hasValidCache =
+    cachedOfficialAgyBinary && !cachedOfficialAgyBinary.bare && isOfficialAgyExecutable(cachedOfficialAgyBinary.cmd);
+  let snapshot = null;
+  const firstBin = hasValidCache ? cachedOfficialAgyBinary : (snapshot = resolveOfficialAgyCandidates())[0];
+  const firstRes = await execOfficialAgyBinaryOnce(firstBin);
+  if (firstRes.ok) {
+    if (!firstBin.bare) cachedOfficialAgyBinary = firstBin;
+    return firstRes;
+  }
+  if (firstRes.errorCode === 'cli_not_found' && cachedOfficialAgyBinary?.cmd === firstBin.cmd) {
+    cachedOfficialAgyBinary = null;
+  }
+  // If an outdated binary was hit (not timeout, not bare), fall through once to the next distinct candidate
+  if (firstRes.errorCode === 'cli_outdated' && !firstBin.bare) {
+    const allCands = snapshot || resolveOfficialAgyCandidates();
+    const firstKey = firstBin.key || canonicalAgyPathKey(firstBin.cmd);
+    const nextBin = allCands.find((c) => !c.bare && c.key !== firstKey);
+    if (nextBin) {
+      const secondRes = await execOfficialAgyBinaryOnce(nextBin);
+      if (secondRes.ok) {
+        cachedOfficialAgyBinary = nextBin;
+        return secondRes;
+      }
+      if (secondRes.errorCode === 'cli_outdated') {
+        if (cachedOfficialAgyBinary?.cmd === firstBin.cmd) cachedOfficialAgyBinary = null;
+        return {
+          ok: false,
+          errorCode: 'cli_outdated',
+          error: `${secondRes.error} [tried: ${firstBin.cmd}, ${nextBin.cmd}]`.slice(0, 240)
+        };
+      }
+      // Second candidate is newer (failed for another reason such as not_logged_in/timeout), so its error is more actionable
+      return secondRes;
+    }
+    if (cachedOfficialAgyBinary?.cmd === firstBin.cmd) cachedOfficialAgyBinary = null;
+  }
+  return firstRes;
+}
+
+async function queryOfficialQuotaViaAgyCli() {
+  const now = Date.now();
+  if (lastOfficialQuotaResult && lastOfficialQuotaSuccessMs > 0 && now - lastOfficialQuotaSuccessMs < OFFICIAL_QUOTA_COOLDOWN_MS) {
+    return Object.assign({}, lastOfficialQuotaResult, { throttled: true });
+  }
+  if (
+    lastOfficialQuotaFastFailResult &&
+    lastOfficialQuotaFastFailMs > 0 &&
+    now - lastOfficialQuotaFastFailMs < OFFICIAL_QUOTA_FAST_FAIL_COOLDOWN_MS
+  ) {
+    return Object.assign({}, lastOfficialQuotaFastFailResult, { throttled: true });
+  }
+  if (inFlightOfficialQuotaPromise) {
+    return inFlightOfficialQuotaPromise;
+  }
+  inFlightOfficialQuotaPromise = (async () => {
+    try {
+      const res = await execOfficialAgyUsageOnce();
+      if (res && res.ok && Array.isArray(res.groups) && res.groups.length > 0) {
+        const nowDoneMs = Date.now();
+        lastOfficialQuotaResult = res;
+        lastOfficialQuotaSuccessMs = nowDoneMs;
+        lastOfficialQuotaFastFailResult = null;
+        lastOfficialQuotaFastFailMs = 0;
+        onOfficialQuotaRefreshSucceeded(res, nowDoneMs);
+      } else if (res && (res.errorCode === 'cli_outdated' || res.errorCode === 'cli_not_found')) {
+        lastOfficialQuotaFastFailResult = res;
+        lastOfficialQuotaFastFailMs = Date.now();
+      }
+      return res;
+    } finally {
+      inFlightOfficialQuotaPromise = null;
+    }
+  })();
+  return inFlightOfficialQuotaPromise;
+}
+
+function isQuotaColdBootGateOpen() {
+  if (RUN_ONCE || SAFE_MODE) return false;
+  if (!activeConfig || !activeConfig.enabled) return false;
+  return activeConfig.modules?.quotaBar === true;
+}
+
+function isQuotaSmartRefreshGateOpen() {
+  if (!isQuotaColdBootGateOpen()) return false;
+  return activeConfig.quotaBarSmartRefresh === true;
+}
+
+function clearQuotaColdBootTimer() {
+  if (quotaReservoirState.coldBootTimer) {
+    clearTimeout(quotaReservoirState.coldBootTimer);
+    quotaReservoirState.coldBootTimer = null;
+  }
+}
+
+function clearQuotaSmartOnlyTimers() {
+  if (quotaReservoirState.settleTimer) {
+    clearTimeout(quotaReservoirState.settleTimer);
+    quotaReservoirState.settleTimer = null;
+  }
+  if (quotaReservoirState.resetTimer) {
+    clearTimeout(quotaReservoirState.resetTimer);
+    quotaReservoirState.resetTimer = null;
+  }
+}
+
+function clearQuotaSmartRefreshTimers() {
+  clearQuotaColdBootTimer();
+  clearQuotaSmartOnlyTimers();
+}
+
+function resetQuotaColdBootSessionState({ clearAutoBlock = false } = {}) {
+  clearQuotaColdBootTimer();
+  quotaReservoirState.pendingColdBoot = false;
+  quotaReservoirState.coldBootEvaluated = false;
+  quotaReservoirState.hadActiveHostSession = false;
+  quotaReservoirState.emptyHostTargetsSinceMs = 0;
+  if (clearAutoBlock) {
+    quotaReservoirState.lastAutoFailMs = 0;
+    quotaReservoirState.autoHardBlockedCode = null;
+  }
+}
+
+function clearQuotaSmartOnlyRuntimeState({ resetBaselines = false } = {}) {
+  clearQuotaSmartOnlyTimers();
+  quotaReservoirState.accumulatedWeight = 0;
+  quotaReservoirState.accumulatedCalls = 0;
+  quotaReservoirState.armed = false;
+  if (resetBaselines) {
+    quotaCascadeBaselines.clear();
+  }
+}
+
+function clearQuotaReservoirRuntimeState({ resetBaselines = false } = {}) {
+  resetQuotaColdBootSessionState({ clearAutoBlock: true });
+  clearQuotaSmartOnlyRuntimeState({ resetBaselines });
+}
+
+function pruneStaleQuotaTargetMaps() {
+  for (const id of targetQuotaVisibility.keys()) {
+    if (!attachedTargets.has(id)) targetQuotaVisibility.delete(id);
+  }
+  for (const id of targetQuotaDraining.keys()) {
+    if (!attachedTargets.has(id)) targetQuotaDraining.delete(id);
+  }
+}
+
+function hasAnyAttachedHostPageTarget() {
+  for (const [, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed || entry.type !== 'page') continue;
+    if (entry.ws && entry.ws.readyState !== WebSocket.OPEN) continue;
+    return true;
+  }
+  return false;
+}
+
+function observeQuotaClientSessionLifecycle(
+  { reachableChannelCount = 0, attachingCount = 0, liveBrowserWatcherCount = 0, eventDiscoveryEnabled = true } = {},
+  nowMs = Date.now()
+) {
+  pruneStaleQuotaTargetMaps();
+  if (hasAnyAttachedHostPageTarget()) {
+    quotaReservoirState.hadActiveHostSession = true;
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+    return false;
+  }
+  if (attachingCount > 0) {
+    return false;
+  }
+  const hasSessionMarker =
+    quotaReservoirState.hadActiveHostSession ||
+    quotaReservoirState.coldBootEvaluated ||
+    quotaReservoirState.pendingColdBoot ||
+    Boolean(quotaReservoirState.coldBootTimer);
+  if (!hasSessionMarker) {
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+    return false;
+  }
+  if (eventDiscoveryEnabled && liveBrowserWatcherCount <= 0 && reachableChannelCount <= 0) {
+    resetQuotaColdBootSessionState({ clearAutoBlock: true });
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    return true;
+  }
+  if (quotaReservoirState.emptyHostTargetsSinceMs <= 0) {
+    quotaReservoirState.emptyHostTargetsSinceMs = nowMs;
+    return false;
+  }
+  if (nowMs - quotaReservoirState.emptyHostTargetsSinceMs >= QUOTA_SESSION_EMPTY_RESET_MS) {
+    resetQuotaColdBootSessionState({ clearAutoBlock: true });
+    if (reachableChannelCount <= 0 && liveBrowserWatcherCount <= 0) {
+      clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasAnyVisibleQuotaTarget() {
+  pruneStaleQuotaTargetMaps();
+  for (const [id, entry] of attachedTargets.entries()) {
+    if (!entry?.hostConfirmed || entry.type !== 'page') continue;
+    if (entry.ws && entry.ws.readyState !== WebSocket.OPEN) continue;
+    const vis = targetQuotaVisibility.get(id);
+    if (vis && vis.visible === true) return true;
+  }
+  return false;
+}
+
+function hasAnyQuotaTargetDraining() {
+  pruneStaleQuotaTargetMaps();
+  for (const [id, isDraining] of targetQuotaDraining.entries()) {
+    if (!isDraining) continue;
+    const entry = attachedTargets.get(id);
+    if (entry?.hostConfirmed && entry.type === 'page') return true;
+  }
+  return false;
+}
+
+function setQuotaTargetDrainingState(targetId, isDraining) {
+  const prev = Boolean(targetQuotaDraining.get(targetId));
+  const next = Boolean(isDraining);
+  if (next) {
+    targetQuotaDraining.set(targetId, true);
+  } else {
+    targetQuotaDraining.delete(targetId);
+  }
+  if (prev && !next && quotaReservoirState.armed && isQuotaSmartRefreshGateOpen()) {
+    scheduleQuotaReservoirSettleCheck();
+  }
+}
+
+function getEffectiveLastQuotaUpdatedAtSec(nowMs = Date.now()) {
+  const nowSec = Math.floor(nowMs / 1000);
+  const daemonSec = Number(lastOfficialQuotaResult?.updatedAtSec) || 0;
+  const knownSec = Number(quotaReservoirState.knownCachedUpdatedAtSec) || 0;
+  const best = Math.max(daemonSec, knownSec);
+  return best > 0 ? Math.min(best, nowSec) : 0;
+}
+
+function getEffectiveLastQuotaSuccessMs(nowMs = Date.now()) {
+  const secMs = getEffectiveLastQuotaUpdatedAtSec(nowMs) * 1000;
+  const best = Math.max(lastOfficialQuotaSuccessMs, secMs);
+  return best > 0 ? Math.min(best, nowMs) : 0;
+}
+
+function trimKnownQuotaResetSecs() {
+  if (quotaReservoirState.knownResetSecs.size > 32) {
+    const sorted = Array.from(quotaReservoirState.knownResetSecs).sort((a, b) => a - b);
+    quotaReservoirState.knownResetSecs.clear();
+    for (const s of sorted.slice(-16)) quotaReservoirState.knownResetSecs.add(s);
+  }
+}
+
+function ingestKnownQuotaResetSecsFromGroups(groups) {
+  if (!Array.isArray(groups)) return;
+  for (const g of groups) {
+    const buckets = Array.isArray(g?.buckets) ? g.buckets : [];
+    for (const b of buckets) {
+      const sec = Number(b?.resetSec);
+      if (Number.isFinite(sec) && sec > 86400 && sec < 4102444800) {
+        quotaReservoirState.knownResetSecs.add(Math.floor(sec));
+      }
+    }
+  }
+  trimKnownQuotaResetSecs();
+}
+
+function findDueQuotaResetCrossoverSec(nowMs = Date.now()) {
+  if (quotaReservoirState.knownResetSecs.size === 0) return 0;
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+  let dueSec = 0;
+  for (const resetSec of quotaReservoirState.knownResetSecs) {
+    if (nowSec >= resetSec + QUOTA_RESET_SETTLE_SEC) {
+      if (lastUpdatedSec < resetSec && quotaReservoirState.lastTriggeredResetSec < resetSec) {
+        if (resetSec > dueSec) dueSec = resetSec;
+      }
+    }
+  }
+  return dueSec;
+}
+
+function scheduleNextQuotaResetCrossoverTimer(nowMs = Date.now()) {
+  if (quotaReservoirState.resetTimer) {
+    clearTimeout(quotaReservoirState.resetTimer);
+    quotaReservoirState.resetTimer = null;
+  }
+  if (!isQuotaSmartRefreshGateOpen() || quotaReservoirState.knownResetSecs.size === 0) return;
+  quotaReservoirState.coldBootGateWasOpen = true;
+  quotaReservoirState.gateWasOpen = true;
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+  let nextTargetSec = 0;
+  for (const resetSec of quotaReservoirState.knownResetSecs) {
+    if (resetSec <= lastUpdatedSec || resetSec <= quotaReservoirState.lastTriggeredResetSec) continue;
+    const fireSec = resetSec + QUOTA_RESET_SETTLE_SEC;
+    if (fireSec <= nowSec) {
+      nextTargetSec = fireSec;
+      break;
+    }
+    if (nextTargetSec === 0 || fireSec < nextTargetSec) {
+      nextTargetSec = fireSec;
+    }
+  }
+  if (nextTargetSec <= 0) return;
+  const remFailMs =
+    quotaReservoirState.lastAutoFailMs > 0
+      ? Math.max(0, QUOTA_AUTO_FAIL_BACKOFF_MS - (nowMs - quotaReservoirState.lastAutoFailMs))
+      : 0;
+  const delayMs = Math.max(100, remFailMs, Math.min(2147483647, nextTargetSec * 1000 - nowMs + 50));
+  quotaReservoirState.resetTimer = setTimeout(() => {
+    quotaReservoirState.resetTimer = null;
+    void evaluateQuotaSmartRefresh('reset_crossover');
+  }, delayMs);
+  if (typeof quotaReservoirState.resetTimer.unref === 'function') {
+    quotaReservoirState.resetTimer.unref();
+  }
+}
+
+function onOfficialQuotaRefreshSucceeded(res, nowMs = Date.now()) {
+  if (quotaReservoirState.coldBootTimer) {
+    clearTimeout(quotaReservoirState.coldBootTimer);
+    quotaReservoirState.coldBootTimer = null;
+  }
+  if (quotaReservoirState.settleTimer) {
+    clearTimeout(quotaReservoirState.settleTimer);
+    quotaReservoirState.settleTimer = null;
+  }
+  quotaReservoirState.accumulatedWeight = 0;
+  quotaReservoirState.accumulatedCalls = 0;
+  quotaReservoirState.armed = false;
+  quotaReservoirState.pendingColdBoot = false;
+  quotaReservoirState.coldBootEvaluated = true;
+  quotaReservoirState.lastAutoFailMs = 0;
+  quotaReservoirState.autoHardBlockedCode = null;
+  const updatedSec = Number(res?.updatedAtSec) || Math.floor(nowMs / 1000);
+  if (updatedSec > quotaReservoirState.knownCachedUpdatedAtSec) {
+    quotaReservoirState.knownCachedUpdatedAtSec = updatedSec;
+  }
+  quotaReservoirState.knownResetSecs.clear();
+  ingestKnownQuotaResetSecsFromGroups(res?.groups);
+  scheduleNextQuotaResetCrossoverTimer(nowMs);
+}
+
+function broadcastOfficialQuotaResultToAllPages(payload) {
+  const expr = `window.__ag_on_official_quota_result && window.__ag_on_official_quota_result(${JSON.stringify(payload)})`;
+  for (const [, entry] of attachedTargets.entries()) {
+    if (entry?.hostConfirmed && entry.send && entry.type !== 'iframe') {
+      entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {});
+    }
+  }
+}
+
+function computeQuotaEquivalentWeightDelta(dOut, dIn, dCache) {
+  const tenths = Math.max(0, dOut) * 50 + Math.max(0, dIn) * 10 + Math.max(0, dCache) * 1;
+  return Math.round(tenths) / 10;
+}
+
+function recordQuotaReservoirObservation(cascadeId, totals, { nowMs = Date.now(), isIncomplete = false } = {}) {
+  if (!cascadeId || !totals || typeof totals !== 'object') return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  const calls = Math.max(0, Math.floor(Number(totals.calls) || 0));
+  const inTok = Math.max(0, Math.floor(Number(totals.inTok) || 0));
+  const cacheTok = Math.max(0, Math.floor(Number(totals.cacheTok) || 0));
+  const billedOut = Math.max(0, Math.floor(Number(totals.billedOut) || 0));
+
+  const existing = quotaCascadeBaselines.get(cascadeId);
+  if (!existing) {
+    if (quotaCascadeBaselines.size >= QUOTA_CASCADE_BASELINE_CAP) {
+      const oldestKey = quotaCascadeBaselines.keys().next().value;
+      if (oldestKey !== undefined) quotaCascadeBaselines.delete(oldestKey);
+    }
+    quotaCascadeBaselines.set(cascadeId, {
+      calls,
+      inTok,
+      cacheTok,
+      billedOut,
+      provisional: Boolean(isIncomplete)
+    });
+    return { initialized: true, deltaWeight: 0, deltaCalls: 0 };
+  }
+
+  // Promote MRU order and compute monotonic high-water positive delta only
+  quotaCascadeBaselines.delete(cascadeId);
+  const wasProvisional = Boolean(existing.provisional);
+  const dCalls = Math.max(0, calls - existing.calls);
+  const dIn = Math.max(0, inTok - existing.inTok);
+  const dCache = Math.max(0, cacheTok - existing.cacheTok);
+  const dOut = Math.max(0, billedOut - existing.billedOut);
+  const updatedBase = {
+    calls: Math.max(existing.calls, calls),
+    inTok: Math.max(existing.inTok, inTok),
+    cacheTok: Math.max(existing.cacheTok, cacheTok),
+    billedOut: Math.max(existing.billedOut, billedOut),
+    provisional: Boolean(isIncomplete)
+  };
+  quotaCascadeBaselines.set(cascadeId, updatedBase);
+
+  // While subagent lineage index is draining or sealing its first complete backfill frame, advance baseline without charging reservoir
+  if (isIncomplete || wasProvisional) {
+    return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  }
+
+  const deltaWeight = computeQuotaEquivalentWeightDelta(dOut, dIn, dCache);
+  if (dCalls <= 0 && deltaWeight <= 0) {
+    return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  }
+
+  quotaReservoirState.lastActivityMs = nowMs;
+  if (!isQuotaSmartRefreshGateOpen()) {
+    return { initialized: false, deltaWeight: 0, deltaCalls: 0 };
+  }
+  quotaReservoirState.coldBootGateWasOpen = true;
+  quotaReservoirState.gateWasOpen = true;
+
+  quotaReservoirState.accumulatedCalls += dCalls;
+  quotaReservoirState.accumulatedWeight = Math.round((quotaReservoirState.accumulatedWeight + deltaWeight) * 10) / 10;
+  if (
+    quotaReservoirState.accumulatedWeight >= QUOTA_RESERVOIR_WEIGHT_THRESHOLD ||
+    quotaReservoirState.accumulatedCalls >= QUOTA_RESERVOIR_CALLS_THRESHOLD
+  ) {
+    quotaReservoirState.armed = true;
+  }
+  if (quotaReservoirState.armed) {
+    scheduleQuotaReservoirSettleCheck(nowMs);
+  }
+  return { initialized: false, deltaWeight, deltaCalls: dCalls };
+}
+
+function scheduleQuotaReservoirSettleCheck(nowMs = Date.now()) {
+  if (quotaReservoirState.settleTimer) {
+    clearTimeout(quotaReservoirState.settleTimer);
+    quotaReservoirState.settleTimer = null;
+  }
+  if (!isQuotaSmartRefreshGateOpen() || !quotaReservoirState.armed) return;
+  if (quotaReservoirState.autoHardBlockedCode) return;
+
+  const sinceActivity = quotaReservoirState.lastActivityMs > 0 ? nowMs - quotaReservoirState.lastActivityMs : QUOTA_RESERVOIR_IDLE_SETTLE_MS;
+  const remSettleMs = Math.max(0, QUOTA_RESERVOIR_IDLE_SETTLE_MS - sinceActivity);
+  const lastSuccMs = getEffectiveLastQuotaSuccessMs(nowMs);
+  const remCooldownMs = lastSuccMs > 0 ? Math.max(0, QUOTA_SMART_AUTO_COOLDOWN_MS - (nowMs - lastSuccMs)) : 0;
+  const remFailMs =
+    quotaReservoirState.lastAutoFailMs > 0
+      ? Math.max(0, QUOTA_AUTO_FAIL_BACKOFF_MS - (nowMs - quotaReservoirState.lastAutoFailMs))
+      : 0;
+  const drainHoldMs = hasAnyQuotaTargetDraining() ? 1500 : 0;
+  const waitMs = Math.max(50, remSettleMs, remCooldownMs, remFailMs, drainHoldMs);
+
+  quotaReservoirState.settleTimer = setTimeout(() => {
+    quotaReservoirState.settleTimer = null;
+    void evaluateQuotaSmartRefresh('reservoir');
+  }, waitMs);
+  if (typeof quotaReservoirState.settleTimer.unref === 'function') {
+    quotaReservoirState.settleTimer.unref();
+  }
+}
+
+function scheduleQuotaColdBootCheck(nowMs = Date.now()) {
+  if (!isQuotaColdBootGateOpen()) return;
+  quotaReservoirState.coldBootGateWasOpen = true;
+  if (hasAnyAttachedHostPageTarget()) {
+    quotaReservoirState.hadActiveHostSession = true;
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+  }
+  if (quotaReservoirState.coldBootEvaluated || quotaReservoirState.autoHardBlockedCode) return;
+  const nowSec = Math.floor(nowMs / 1000);
+  const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+  if (lastUpdatedSec > 0 && nowSec - lastUpdatedSec < QUOTA_COLD_BOOT_STALE_SEC) {
+    quotaReservoirState.pendingColdBoot = false;
+    quotaReservoirState.coldBootEvaluated = true;
+    return;
+  }
+  quotaReservoirState.pendingColdBoot = true;
+  if (!hasAnyVisibleQuotaTarget()) return;
+  if (quotaReservoirState.coldBootTimer) return;
+  quotaReservoirState.coldBootTimer = setTimeout(() => {
+    quotaReservoirState.coldBootTimer = null;
+    void evaluateQuotaSmartRefresh('cold_boot');
+  }, QUOTA_COLD_BOOT_DELAY_MS);
+  if (typeof quotaReservoirState.coldBootTimer.unref === 'function') {
+    quotaReservoirState.coldBootTimer.unref();
+  }
+}
+
+async function triggerSmartAutoOfficialQuotaRefresh(reason) {
+  const requiredGateOpen = reason === 'cold_boot' ? isQuotaColdBootGateOpen() : isQuotaSmartRefreshGateOpen();
+  if (!requiredGateOpen) return { ok: false, skipped: 'gate_closed' };
+  if (!hasAnyVisibleQuotaTarget()) return { ok: false, skipped: 'no_visible_target' };
+  if (quotaReservoirState.autoRefreshInFlight || inFlightOfficialQuotaPromise) {
+    if (inFlightOfficialQuotaPromise && !quotaReservoirState.autoRefreshInFlight) {
+      void inFlightOfficialQuotaPromise.finally(() => {
+        if (!isQuotaSmartRefreshGateOpen()) return;
+        if (quotaReservoirState.armed) scheduleQuotaReservoirSettleCheck();
+        if (findDueQuotaResetCrossoverSec() > 0) scheduleNextQuotaResetCrossoverTimer();
+      });
+    }
+    return { ok: false, skipped: 'in_flight' };
+  }
+  quotaReservoirState.autoRefreshInFlight = true;
+  try {
+    const res = await queryOfficialQuotaViaAgyCli();
+    if (res && res.ok && Array.isArray(res.groups) && res.groups.length > 0) {
+      const payload = Object.assign({ reqId: '', autoRefresh: true, autoReason: reason }, res);
+      broadcastOfficialQuotaResultToAllPages(payload);
+      return res;
+    }
+    const code = res?.errorCode || 'cli_error';
+    if (code === 'cli_not_found' || code === 'cli_outdated' || code === 'cli_not_logged_in') {
+      quotaReservoirState.autoHardBlockedCode = code;
+      clearQuotaSmartRefreshTimers();
+    } else {
+      quotaReservoirState.lastAutoFailMs = Date.now();
+      if (isQuotaSmartRefreshGateOpen()) {
+        if (quotaReservoirState.armed) {
+          scheduleQuotaReservoirSettleCheck();
+        }
+        if (findDueQuotaResetCrossoverSec() > 0) {
+          scheduleNextQuotaResetCrossoverTimer();
+        }
+      }
+    }
+    return res || { ok: false, errorCode: code };
+  } finally {
+    quotaReservoirState.autoRefreshInFlight = false;
+  }
+}
+
+async function evaluateQuotaSmartRefresh(reason = 'reservoir', nowMs = Date.now()) {
+  if (!isQuotaColdBootGateOpen()) {
+    clearQuotaReservoirRuntimeState({ resetBaselines: false });
+    return { triggered: false, reason: 'gate_closed' };
+  }
+  const smartOpen = isQuotaSmartRefreshGateOpen();
+  if (!smartOpen) {
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    const hasPendingColdBoot = quotaReservoirState.pendingColdBoot && !quotaReservoirState.coldBootEvaluated;
+    if (reason !== 'cold_boot' && !hasPendingColdBoot) {
+      return { triggered: false, reason: 'gate_closed' };
+    }
+  }
+  if (quotaReservoirState.autoHardBlockedCode) {
+    return { triggered: false, reason: 'hard_blocked' };
+  }
+  if (
+    quotaReservoirState.lastAutoFailMs > 0 &&
+    nowMs - quotaReservoirState.lastAutoFailMs < QUOTA_AUTO_FAIL_BACKOFF_MS
+  ) {
+    if (smartOpen) {
+      if (quotaReservoirState.armed) scheduleQuotaReservoirSettleCheck(nowMs);
+      if (findDueQuotaResetCrossoverSec(nowMs) > 0) scheduleNextQuotaResetCrossoverTimer(nowMs);
+    }
+    return { triggered: false, reason: 'fail_backoff' };
+  }
+  if (!hasAnyVisibleQuotaTarget()) {
+    return { triggered: false, reason: 'visibility_hold' };
+  }
+
+  // Priority 1: Bucket reset window crossover (not subject to 180s reservoir cooldown, only 15s base cooldown)
+  const dueResetSec = smartOpen ? findDueQuotaResetCrossoverSec(nowMs) : 0;
+  if (dueResetSec > 0) {
+    const lastSuccMs = getEffectiveLastQuotaSuccessMs(nowMs);
+    if (lastSuccMs > 0 && nowMs - lastSuccMs < OFFICIAL_QUOTA_COOLDOWN_MS) {
+      if (quotaReservoirState.resetTimer) {
+        clearTimeout(quotaReservoirState.resetTimer);
+        quotaReservoirState.resetTimer = null;
+      }
+      const remBaseMs = Math.max(100, OFFICIAL_QUOTA_COOLDOWN_MS - (nowMs - lastSuccMs) + 50);
+      quotaReservoirState.resetTimer = setTimeout(() => {
+        quotaReservoirState.resetTimer = null;
+        void evaluateQuotaSmartRefresh('reset_crossover');
+      }, remBaseMs);
+      if (typeof quotaReservoirState.resetTimer.unref === 'function') {
+        quotaReservoirState.resetTimer.unref();
+      }
+      return { triggered: false, reason: 'base_cooldown' };
+    }
+    const res = await triggerSmartAutoOfficialQuotaRefresh('reset_crossover');
+    if (res?.ok) {
+      quotaReservoirState.lastTriggeredResetSec = Math.max(quotaReservoirState.lastTriggeredResetSec, dueResetSec);
+      scheduleNextQuotaResetCrossoverTimer();
+    } else if (quotaReservoirState.autoHardBlockedCode) {
+      quotaReservoirState.lastTriggeredResetSec = Math.max(quotaReservoirState.lastTriggeredResetSec, dueResetSec);
+    }
+    return { triggered: Boolean(res?.ok), reason: 'reset_crossover' };
+  }
+
+  // Priority 2: Client session cold-boot hydration (>= 90s short cooldown or empty, decoupled from smartRefresh)
+  if (quotaReservoirState.pendingColdBoot && !quotaReservoirState.coldBootEvaluated) {
+    const nowSec = Math.floor(nowMs / 1000);
+    const lastUpdatedSec = getEffectiveLastQuotaUpdatedAtSec(nowMs);
+    quotaReservoirState.pendingColdBoot = false;
+    quotaReservoirState.coldBootEvaluated = true;
+    if (lastUpdatedSec <= 0 || nowSec - lastUpdatedSec >= QUOTA_COLD_BOOT_STALE_SEC) {
+      const res = await triggerSmartAutoOfficialQuotaRefresh('cold_boot');
+      return { triggered: Boolean(res?.ok), reason: 'cold_boot' };
+    }
+  }
+
+  // Priority 3: Token budget reservoir full + idle settle >= 8s + cooldown >= 180s
+  if (smartOpen && quotaReservoirState.armed) {
+    if (hasAnyQuotaTargetDraining()) {
+      scheduleQuotaReservoirSettleCheck(nowMs);
+      return { triggered: false, reason: 'draining_hold' };
+    }
+    const sinceActivity =
+      quotaReservoirState.lastActivityMs > 0 ? nowMs - quotaReservoirState.lastActivityMs : QUOTA_RESERVOIR_IDLE_SETTLE_MS;
+    if (sinceActivity < QUOTA_RESERVOIR_IDLE_SETTLE_MS) {
+      scheduleQuotaReservoirSettleCheck(nowMs);
+      return { triggered: false, reason: 'idle_settle_pending' };
+    }
+    const lastSuccMs = getEffectiveLastQuotaSuccessMs(nowMs);
+    if (lastSuccMs > 0 && nowMs - lastSuccMs < QUOTA_SMART_AUTO_COOLDOWN_MS) {
+      scheduleQuotaReservoirSettleCheck(nowMs);
+      return { triggered: false, reason: 'auto_cooldown_pending' };
+    }
+    const res = await triggerSmartAutoOfficialQuotaRefresh('reservoir');
+    return { triggered: Boolean(res?.ok), reason: 'reservoir' };
+  }
+
+  return { triggered: false, reason: 'idle' };
+}
+
+function handleQuotaVisibilityReport(targetId, rawPayload, nowMs = Date.now()) {
+  let data = {};
+  try {
+    data = typeof rawPayload === 'string' && rawPayload ? JSON.parse(rawPayload) : rawPayload || {};
+  } catch {
+    return;
+  }
+  const visible = data?.visible === true;
+  targetQuotaVisibility.set(targetId, { visible, updatedAtMs: nowMs });
+  if (hasAnyAttachedHostPageTarget()) {
+    quotaReservoirState.hadActiveHostSession = true;
+    quotaReservoirState.emptyHostTargetsSinceMs = 0;
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const reportedCachedSec = Math.floor(Number(data?.cachedUpdatedAtSec) || 0);
+  if (reportedCachedSec > 86400 && reportedCachedSec <= nowSec + 60) {
+    const clampedSec = Math.min(reportedCachedSec, nowSec);
+    if (clampedSec > quotaReservoirState.knownCachedUpdatedAtSec) {
+      quotaReservoirState.knownCachedUpdatedAtSec = clampedSec;
+    }
+  }
+  if (Array.isArray(data?.resetSecs)) {
+    const limit = Math.min(16, data.resetSecs.length);
+    for (let i = 0; i < limit; i++) {
+      const sec = Math.floor(Number(data.resetSecs[i]) || 0);
+      if (sec > 86400 && sec < 4102444800) quotaReservoirState.knownResetSecs.add(sec);
+    }
+    trimKnownQuotaResetSecs();
+  }
+
+  if (!isQuotaColdBootGateOpen()) return;
+  quotaReservoirState.coldBootGateWasOpen = true;
+  const smartOpen = isQuotaSmartRefreshGateOpen();
+  if (smartOpen) {
+    quotaReservoirState.gateWasOpen = true;
+    scheduleNextQuotaResetCrossoverTimer(nowMs);
+  }
+
+  if (visible) {
+    if (!quotaReservoirState.coldBootEvaluated) {
+      scheduleQuotaColdBootCheck(nowMs);
+    }
+    if (smartOpen && (findDueQuotaResetCrossoverSec(nowMs) > 0 || quotaReservoirState.armed)) {
+      void evaluateQuotaSmartRefresh('visibility_resume', nowMs);
+    }
+  }
+}
+
+function syncQuotaSmartRefreshGateState(nowMs = Date.now()) {
+  const coldOpenNow = isQuotaColdBootGateOpen();
+  const wasColdOpen = quotaReservoirState.coldBootGateWasOpen;
+  quotaReservoirState.coldBootGateWasOpen = coldOpenNow;
+
+  const smartOpenNow = isQuotaSmartRefreshGateOpen();
+  const wasSmartOpen = quotaReservoirState.gateWasOpen;
+  quotaReservoirState.gateWasOpen = smartOpenNow;
+
+  if (!coldOpenNow) {
+    clearQuotaReservoirRuntimeState({ resetBaselines: false });
+    return;
+  }
+  if (!wasColdOpen) {
+    resetQuotaColdBootSessionState({ clearAutoBlock: true });
+    scheduleQuotaColdBootCheck(nowMs);
+  }
+  if (!smartOpenNow) {
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: false });
+    return;
+  }
+  if (!wasSmartOpen) {
+    const metricsContinuouslyTracked = Boolean(activeConfig?.modules?.metrics);
+    clearQuotaSmartOnlyRuntimeState({ resetBaselines: !metricsContinuouslyTracked });
+    quotaReservoirState.lastAutoFailMs = 0;
+    quotaReservoirState.autoHardBlockedCode = null;
+    if (!quotaReservoirState.coldBootEvaluated) {
+      scheduleQuotaColdBootCheck(nowMs);
+    }
+    scheduleNextQuotaResetCrossoverTimer(nowMs);
   }
 }
 
@@ -2641,16 +4973,81 @@ let lastDispatchedAmarkCid = '';
 let lastDispatchedAmarkAt = 0;
 let lastDispatchedCreateReqId = '';
 let lastDispatchedCreateReqAt = 0;
+let lastObservedHostThemeMode = null;
+let lastObservedLightPreset = null;
+let lastObservedDarkPreset = null;
+let lastAmarkHostThemeStateSig = '';
+
+function buildAmarkHostThemeStateSnapshot({ mode = null, lightPreset = null, darkPreset = null } = {}) {
+  const effectiveMode =
+    mode === 'dark' || mode === 'light'
+      ? mode
+      : lastObservedHostThemeMode === 'dark' || lastObservedHostThemeMode === 'light'
+      ? lastObservedHostThemeMode
+      : (() => {
+          const pref = readHostThemeMode();
+          return pref === 'dark' || pref === 'light' ? pref : null;
+        })();
+  const effLight = String(lightPreset || lastObservedLightPreset || activeConfig.preset || 'morandi').trim() || 'morandi';
+  const effDark = String(darkPreset || lastObservedDarkPreset || activeConfig.darkPreset || 'onyx').trim() || 'onyx';
+  const activePreset = effLight === 'native' ? 'native' : effectiveMode === 'dark' ? effDark : effLight;
+  return {
+    schema: 1,
+    pid: process.pid,
+    enabled: activeConfig.enabled !== false,
+    mode: effectiveMode,
+    lightPreset: effLight,
+    darkPreset: effDark,
+    activePreset,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+function writeAmarkHostThemeStateFile(focusDir, stateObj) {
+  const statePath = path.join(focusDir, '_host_theme_state.json');
+  const payload = JSON.stringify(stateObj, null, 2);
+  const tmpPath = `${statePath}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, 'utf8');
+    try {
+      fs.renameSync(tmpPath, statePath);
+    } catch {
+      fs.writeFileSync(statePath, payload, 'utf8');
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {}
+    }
+  } catch {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
+
+function syncAmarkHostThemeState({ mode = null, lightPreset = null, darkPreset = null, force = false } = {}) {
+  if (mode === 'dark' || mode === 'light') lastObservedHostThemeMode = mode;
+  if (lightPreset) lastObservedLightPreset = lightPreset;
+  if (darkPreset) lastObservedDarkPreset = darkPreset;
+  if (amarkThemeBridgeCapsDirs.size === 0) return;
+  const snap = buildAmarkHostThemeStateSnapshot({ mode, lightPreset, darkPreset });
+  const sig = `${snap.enabled ? 1 : 0}|${snap.mode || ''}|${snap.lightPreset}|${snap.darkPreset}|${snap.activePreset}`;
+  if (!force && sig === lastAmarkHostThemeStateSig) return;
+  lastAmarkHostThemeStateSig = sig;
+  for (const fDir of Array.from(amarkThemeBridgeCapsDirs)) {
+    writeAmarkHostThemeStateFile(fDir, snap);
+  }
+}
 
 function writeAmarkThemeBridgeCaps(focusDir) {
   const capsPath = path.join(focusDir, '_theme_bridge_caps.json');
   const payload = JSON.stringify(
     {
       bridge: 'chuanban-antigravity-theme',
-      version: 2,
+      version: 3,
       createConversation: true,
       navigateConversation: true,
       openAuxPane: true,
+      themeSync: true,
       pid: process.pid,
       updatedAt: new Date().toISOString()
     },
@@ -2669,6 +5066,7 @@ function writeAmarkThemeBridgeCaps(focusDir) {
       } catch {}
     }
     amarkThemeBridgeCapsDirs.add(focusDir);
+    writeAmarkHostThemeStateFile(focusDir, buildAmarkHostThemeStateSnapshot());
   } catch {
     try {
       fs.unlinkSync(tmpPath);
@@ -2678,12 +5076,17 @@ function writeAmarkThemeBridgeCaps(focusDir) {
 
 function removeAmarkThemeBridgeCaps(focusDir) {
   amarkThemeBridgeCapsDirs.delete(focusDir);
-  const capsPath = path.join(focusDir, '_theme_bridge_caps.json');
-  try {
-    if (fs.existsSync(capsPath)) {
-      fs.unlinkSync(capsPath);
-    }
-  } catch {}
+  for (const fname of ['_theme_bridge_caps.json', '_host_theme_state.json']) {
+    const fp = path.join(focusDir, fname);
+    try {
+      if (fs.existsSync(fp)) {
+        fs.unlinkSync(fp);
+      }
+    } catch {}
+  }
+  if (amarkThemeBridgeCapsDirs.size === 0) {
+    lastAmarkHostThemeStateSig = '';
+  }
 }
 
 function clearAllAmarkThemeBridgeCaps() {
@@ -3609,6 +6012,8 @@ function rebuildBundleIfNeeded(opts = {}) {
   const prevActivePreset = activeConfig ? activeConfig.preset : null;
   const prevActiveDarkPreset = activeConfig ? activeConfig.darkPreset : null;
   const prevActiveI18nEnabled = activeConfig?.modules ? activeConfig.modules.i18n !== false : null;
+  const prevActiveQuotaBarEnabled = activeConfig?.modules ? activeConfig.modules.quotaBar === true : null;
+  const prevActiveQuotaSmartRefresh = activeConfig ? activeConfig.quotaBarSmartRefresh === true : null;
   if (activeConfig && preset !== prevActivePreset) {
     targetLightPresets.clear();
   }
@@ -3636,14 +6041,20 @@ function rebuildBundleIfNeeded(opts = {}) {
   if (typeof rawModules.metricsCapsule === 'boolean' && typeof rawModules.metrics !== 'boolean') {
     rawModules.metrics = rawModules.metricsCapsule;
   }
+  if (typeof rawModules.tildeStrikeGuard === 'boolean' && typeof rawModules.cjkTildeFix !== 'boolean') {
+    rawModules.cjkTildeFix = rawModules.tildeStrikeGuard;
+  }
   const modules = Object.assign(
     {
       i18n: true,
       metrics: true,
+      metricsOfficialBtn: true,
+      quotaBar: false,
       tokenAnalytics: true,
       composerWaxSeal: true,
       perfShield: true,
       perfShieldContain: false,
+      cjkTildeFix: true,
       contextMenu: true,
       updateCheck: true,
       deadlockHealer: true,
@@ -3657,8 +6068,20 @@ function rebuildBundleIfNeeded(opts = {}) {
     },
     rawModules
   );
-  if (SAFE_MODE && activeConfig?.modules && typeof activeConfig.modules.i18n === 'boolean') {
-    modules.i18n = activeConfig.modules.i18n;
+  modules.metricsOfficialBtn = normalizeMetricsOfficialBtnEnabledValue(modules.metricsOfficialBtn);
+  if (SAFE_MODE) {
+    if (activeConfig?.modules && typeof activeConfig.modules.i18n === 'boolean') {
+      modules.i18n = activeConfig.modules.i18n;
+    }
+    const safeDiskCfg = readJsonSafe(path.join(USER_DIR, 'config.json'), {});
+    const safeDiskMods = Object.assign({}, safeDiskCfg.features || {}, safeDiskCfg.modules || {});
+    if (
+      activeConfig?.modules?.cjkTildeFix === false ||
+      safeDiskMods.cjkTildeFix === false ||
+      safeDiskMods.tildeStrikeGuard === false
+    ) {
+      modules.cjkTildeFix = false;
+    }
   }
   if (!DatabaseSync) {
     modules.metrics = false;
@@ -3710,7 +6133,7 @@ function rebuildBundleIfNeeded(opts = {}) {
     normalizedSelectors.excludeI18n.trim() &&
     !normalizedSelectors.excludeI18n.includes('ag-live-metrics-pill')
   ) {
-    normalizedSelectors.excludeI18n += ', .ag-live-metrics-pill, [data-ag-metrics-pill]';
+    normalizedSelectors.excludeI18n += ', .ag-live-metrics-pill, [data-ag-metrics-pill], [data-ag-quota-ui="1"]';
   }
   if (
     typeof normalizedSelectors.excludeI18n === 'string' &&
@@ -3751,6 +6174,69 @@ function rebuildBundleIfNeeded(opts = {}) {
     normalizedSelectors.excludeI18n +=
       ', [data-testid^="credential-row-"] [data-testid="credential-scope-display"], [data-testid="credential-host-chips"], [data-testid="chat-credential-card-hosts"], [data-testid="chat-mention-chip"], [data-testid^="chat-mention-option-"], [data-testid="session-speaker-label"], [data-testid="session-ref-title"]';
   }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('sidebar-agent-row-summary')
+  ) {
+    normalizedSelectors.excludeI18n +=
+      ', [data-testid="sidebar-agent-row-summary"], [data-testid="conversation-hover-card-machine-name"], [data-testid="mobile-deployment-name"], [data-testid="breadcrumb-collapsible-label"]';
+  }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('sidebar-agent-row-provisioning-status')
+  ) {
+    normalizedSelectors.excludeI18n += ', [data-testid="sidebar-agent-row-provisioning-status"]';
+  }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('side-question-tab-header-name')
+  ) {
+    let extra2401 = '';
+    for (const tok of [
+      '[data-testid="side-question-tab-header-name"]',
+      '[data-testid="subagent-tab-header-title"]',
+      '[data-testid="branch-pill-label"]',
+      '[data-testid="branch-repo-label"]',
+      '[data-testid="file-title-name"]',
+      '[data-testid="builtin-browser-download-dir-value"]',
+      '[data-testid="webview-download-filename"]',
+      '[data-testid="background-task-command"]',
+      '[data-testid="ssh-host-label"]',
+      '[data-testid="ssh-config-file-name"]'
+    ]) {
+      if (!normalizedSelectors.excludeI18n.includes(tok)) {
+        extra2401 += `, ${tok}`;
+      }
+    }
+    normalizedSelectors.excludeI18n += extra2401;
+  }
+  if (
+    typeof normalizedSelectors.excludeI18n === 'string' &&
+    normalizedSelectors.excludeI18n.trim() &&
+    !normalizedSelectors.excludeI18n.includes('.pdf-viewport')
+  ) {
+    let pdfExtra = '';
+    for (const pdfTok of [
+      '.pdf-sdk-root',
+      '.pdf-viewer',
+      '.pdfViewer',
+      '.pdf-viewport',
+      '.page-container',
+      '.textLayer',
+      '.annotationLayer',
+      '.canvasWrapper',
+      '[data-page-number]',
+      'canvas'
+    ]) {
+      if (!normalizedSelectors.excludeI18n.includes(pdfTok)) {
+        pdfExtra += `, ${pdfTok}`;
+      }
+    }
+    normalizedSelectors.excludeI18n += pdfExtra;
+  }
 
   const DEFAULT_ALLOWED_ORIGINS = [
     'http://127.0.0.1',
@@ -3765,6 +6251,14 @@ function rebuildBundleIfNeeded(opts = {}) {
     !SAFE_MODE && userCfg.tokenPricing && typeof userCfg.tokenPricing === 'object' && !Array.isArray(userCfg.tokenPricing)
       ? userCfg.tokenPricing
       : null;
+  const win32HostExe =
+    !SAFE_MODE && userCfg.win32HostExe && typeof userCfg.win32HostExe === 'object' && !Array.isArray(userCfg.win32HostExe)
+      ? userCfg.win32HostExe
+      : null;
+
+  const quotaBarSmartRefresh = SAFE_MODE
+    ? false
+    : normalizeQuotaSmartRefreshValue(userCfg.quotaBarSmartRefresh ?? userCfg.modules?.quotaBarSmartRefresh);
 
   activeConfig = {
     enabled,
@@ -3772,10 +6266,12 @@ function rebuildBundleIfNeeded(opts = {}) {
     preset,
     darkPreset,
     installedLocale,
+    quotaBarSmartRefresh,
     metricsMode,
     contextLimit,
     contextLimitOverride,
     tokenPricing,
+    win32HostExe,
     modules,
     themeVars,
     darkThemeVars,
@@ -3785,9 +6281,49 @@ function rebuildBundleIfNeeded(opts = {}) {
       : DEFAULT_ALLOWED_ORIGINS,
     endpoints
   };
+  lastObservedLightPreset = preset;
+  lastObservedDarkPreset = darkPreset;
+  syncAmarkHostThemeState();
+
+  const stripLegacyQuotaUserBlocks = (rawText, kind) => {
+    const src = String(rawText || '');
+    if (!src) return { text: '', removed: 0 };
+    const markerPairs =
+      kind === 'js'
+        ? [
+            ['/* __CHUANBAN_GHANG_MANUAL_QUOTA_START__ */', '/* __CHUANBAN_GHANG_MANUAL_QUOTA_END__ */'],
+            ['/* __AG_PLUGIN_QUOTA_BAR_START__ */', '/* __AG_PLUGIN_QUOTA_BAR_END__ */']
+          ]
+        : [
+            ['/* __CHUANBAN_GHANG_MANUAL_QUOTA_CSS_START__ */', '/* __CHUANBAN_GHANG_MANUAL_QUOTA_CSS_END__ */'],
+            ['/* __CHUANBAN_PRISM_TACTILE_OVERRIDE_START__ */', '/* __CHUANBAN_PRISM_TACTILE_OVERRIDE_END__ */'],
+            ['/* __AG_PLUGIN_QUOTA_BAR_START__ */', '/* __AG_PLUGIN_QUOTA_BAR_END__ */']
+          ];
+    let out = src;
+    let removed = 0;
+    for (const [startMarker, endMarker] of markerPairs) {
+      let searchFrom = 0;
+      while (true) {
+        const startIdx = out.indexOf(startMarker, searchFrom);
+        if (startIdx === -1) break;
+        const endIdx = out.indexOf(endMarker, startIdx + startMarker.length);
+        if (endIdx === -1) break;
+        let cutStart = startIdx;
+        while (cutStart > 0 && (out[cutStart - 1] === ' ' || out[cutStart - 1] === '\t')) cutStart -= 1;
+        let cutEnd = endIdx + endMarker.length;
+        while (cutEnd < out.length && (out[cutEnd] === '\r' || out[cutEnd] === '\n')) cutEnd += 1;
+        out = out.slice(0, cutStart) + out.slice(cutEnd);
+        removed += 1;
+        searchFrom = cutStart;
+      }
+    }
+    return { text: out, removed };
+  };
 
   const baseCss = readTextSafe(path.join(CORE_DIR, 'theme.css'), '');
-  const customCss = !SAFE_MODE && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
+  const rawCustomCss = !SAFE_MODE && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
+  const filteredCustomCss = stripLegacyQuotaUserBlocks(rawCustomCss, 'css');
+  const customCss = filteredCustomCss.text;
 
   const userOverrideDict =
     installedLocale === 'none' || SAFE_MODE
@@ -3800,7 +6336,22 @@ function rebuildBundleIfNeeded(opts = {}) {
       ? {}
       : Object.assign({}, readJsonSafe(path.join(CORE_DIR, 'i18n.json'), {}), userOverrideDict);
 
-  const customJs = !SAFE_MODE && modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
+  const rawCustomJs = !SAFE_MODE && modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
+  const filteredCustomJs = stripLegacyQuotaUserBlocks(rawCustomJs, 'js');
+  const customJs = filteredCustomJs.text;
+  if (filteredCustomCss.removed > 0 || filteredCustomJs.removed > 0) {
+    const noticeKey = `${filteredCustomCss.removed}:${filteredCustomJs.removed}`;
+    if (rebuildBundleIfNeeded._lastLegacyQuotaNotice !== noticeKey) {
+      rebuildBundleIfNeeded._lastLegacyQuotaNotice = noticeKey;
+      const noticeMsg = `[Daemon] Ignored legacy user/custom quota block(s) in memory (css=${filteredCustomCss.removed}, js=${filteredCustomJs.removed}) to prevent conflict with built-in quota card. Run "node install.mjs install" to back up and permanently clean user/custom.*.`;
+      console.warn(noticeMsg);
+      try {
+        if (typeof logDaemonEvent === 'function') logDaemonEvent(`WARN ${noticeMsg}`);
+      } catch {}
+    }
+  } else {
+    rebuildBundleIfNeeded._lastLegacyQuotaNotice = null;
+  }
   const runtimeTemplate = readTextSafe(path.join(CORE_DIR, 'runtime.js'), '');
   const installedEditors = editorsState.publicList;
 
@@ -3826,11 +6377,15 @@ function rebuildBundleIfNeeded(opts = {}) {
         hostThemeMode,
         installedEditors,
         amarkInstalled: amarkState.installed,
-        tokenSidecarInstalled
+        tokenSidecarInstalled,
+        tokenIconStyle: normalizeTokenIconStyleValue(userCfg.tokenIconStyle),
+        quotaBarSmartRefresh
       })
     )
     .digest('hex')
     .slice(0, 8);
+
+  syncQuotaSmartRefreshGateState();
 
   if (!fromUiPersist && enabled) {
     if (prevActivePreset && preset !== prevActivePreset) {
@@ -3841,6 +6396,12 @@ function rebuildBundleIfNeeded(opts = {}) {
     }
     if (prevActiveI18nEnabled !== null && (modules.i18n !== false) !== prevActiveI18nEnabled) {
       broadcastUiLangToTargets(modules.i18n === false ? 'en' : 'target', null);
+    }
+    if (prevActiveQuotaBarEnabled !== null && (modules.quotaBar === true) !== prevActiveQuotaBarEnabled) {
+      broadcastQuotaBarEnabledToTargets(modules.quotaBar === true, null);
+    }
+    if (prevActiveQuotaSmartRefresh !== null && quotaBarSmartRefresh !== prevActiveQuotaSmartRefresh) {
+      broadcastQuotaSmartRefreshToTargets(quotaBarSmartRefresh, null);
     }
   }
 
@@ -3870,6 +6431,8 @@ function rebuildBundleIfNeeded(opts = {}) {
     pageRuntime = pageRuntime.replace(RE_STRIP_CM_JS, '  cleanupContextMenuDom();');
   }
 
+  const tokenIconStyle = normalizeTokenIconStyleValue(userCfg.tokenIconStyle);
+  activeConfig.tokenIconStyle = tokenIconStyle;
   const bootPayload = {
     version: cachedPatchVersion,
     platform: process.platform,
@@ -3878,6 +6441,8 @@ function rebuildBundleIfNeeded(opts = {}) {
     preset,
     darkPreset,
     installedLocale,
+    tokenIconStyle,
+    quotaBarSmartRefresh,
     cssText: pageCss,
     customCss,
     themeVars,
@@ -3898,6 +6463,8 @@ function rebuildBundleIfNeeded(opts = {}) {
       preset,
       darkPreset,
       installedLocale,
+      tokenIconStyle,
+      quotaBarSmartRefresh,
       contextLimit,
       contextLimitOverride,
       modules,
@@ -5307,6 +7874,10 @@ function getCompositeChildSnapshot(cascadeId, conversationsDir, parentSig = '') 
     }
   }
 
+  const childSigSummary =
+    childSigParts.length > 0
+      ? `${childSigParts.length}:${crypto.createHash('sha1').update(childSigParts.join(',')).digest('hex').slice(0, 16)}`
+      : '';
   const uncBackoffActive = Boolean(unc && Date.now() < wslUncBackoffUntil);
   return {
     conversationsDir,
@@ -5315,7 +7886,7 @@ function getCompositeChildSnapshot(cascadeId, conversationsDir, parentSig = '') 
     isDraining: Boolean(isDraining),
     partialStale,
     uncBackoffActive,
-    sig: `${parentSig}|children:${childSigParts.join(',')}${isDraining ? '|draining' : ''}${partialStale ? '|stale' : ''}`
+    sig: `${parentSig}|children:${childSigSummary}${isDraining ? '|draining' : ''}${partialStale ? '|stale' : ''}`
   };
 }
 
@@ -5396,6 +7967,78 @@ function loadChildScalarMetrics(childId, conversationsDir, knownStatSig = null, 
   }
 }
 
+function extractConvTokensFromBreakdown(buf) {
+  if (!(buf instanceof Uint8Array) || buf.length === 0) return null;
+  let totalConv = 0;
+  let foundAnyGroup = false;
+  let pos = 0;
+  const readVarint = (b, start, end) => {
+    let v = 0;
+    let shift = 0;
+    let p = start;
+    while (p < end) {
+      const byte = b[p++];
+      v += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return [v, p];
+      shift += 7;
+      if (shift > 53) return [0, end];
+    }
+    return [v, p];
+  };
+  while (pos < buf.length) {
+    let tag;
+    [tag, pos] = readVarint(buf, pos, buf.length);
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (wire === 0) {
+      [, pos] = readVarint(buf, pos, buf.length);
+    } else if (wire === 2) {
+      let len;
+      [len, pos] = readVarint(buf, pos, buf.length);
+      const subEnd = Math.min(buf.length, pos + len);
+      if (field === 1) {
+        foundAnyGroup = true;
+        let gPos = pos;
+        let gType = 0;
+        let gTok = 0;
+        while (gPos < subEnd) {
+          let gTag;
+          [gTag, gPos] = readVarint(buf, gPos, subEnd);
+          const gField = gTag >>> 3;
+          const gWire = gTag & 7;
+          if (gWire === 0) {
+            let gVal;
+            [gVal, gPos] = readVarint(buf, gPos, subEnd);
+            if (gField === 2) gType = gVal;
+            else if (gField === 4) gTok = gVal;
+          } else if (gWire === 2) {
+            let gLen;
+            [gLen, gPos] = readVarint(buf, gPos, subEnd);
+            gPos = Math.min(subEnd, gPos + gLen);
+          } else if (gWire === 5) {
+            gPos += 4;
+          } else if (gWire === 1) {
+            gPos += 8;
+          } else {
+            break;
+          }
+        }
+        if (gType === 7 && gTok > 0) {
+          totalConv += gTok;
+        }
+      }
+      pos = subEnd;
+    } else if (wire === 5) {
+      pos += 4;
+    } else if (wire === 1) {
+      pos += 8;
+    } else {
+      break;
+    }
+  }
+  return foundAnyGroup ? totalConv : null;
+}
+
 function parseGenMetadataRow(r) {
   const top = parseProto(r.data);
   const chatRaw = top.get(1);
@@ -5407,6 +8050,7 @@ function parseGenMetadataRow(r) {
   const ctxWinRaw = chatStart.get(10);
   const ctxWin = ctxWinRaw instanceof Uint8Array ? parseProto(ctxWinRaw) : new Map();
   const estCtx = ctxWin.get(1) || 0;
+  const convCtx = extractConvTokensFromBreakdown(ctxWin.get(3));
   const maxCtx = ctxWin.get(4) || 0;
   const ttftRaw = chat.get(11);
   const ttftMap = ttftRaw instanceof Uint8Array ? parseProto(ttftRaw) : new Map();
@@ -5435,6 +8079,7 @@ function parseGenMetadataRow(r) {
     cacheRead,
     ctx: inTok + cacheRead,
     estCtx,
+    convCtx,
     maxCtx,
     thinkTok,
     respTok,
@@ -5622,7 +8267,24 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
         };
       }
 
-      return { empty: false, inc, userStepsCount: effectiveTurnsCount, isSubagentWakeTurns, rawTurnSteps };
+      const compactStat = db
+        .prepare('SELECT COALESCE(MAX(idx), -1) AS lastCompactIdx FROM steps WHERE step_type = 23 AND status = 3')
+        .get();
+      const lastCompactIdx = compactStat?.lastCompactIdx ?? -1;
+      const postCompactCnt =
+        lastCompactIdx >= 0
+          ? (db.prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 15 AND idx > ?').get(lastCompactIdx)?.cnt ?? 0)
+          : 0;
+      const compactedSinceLastCall = lastCompactIdx >= 0 && postCompactCnt === 0;
+
+      return {
+        empty: false,
+        inc,
+        userStepsCount: effectiveTurnsCount,
+        isSubagentWakeTurns,
+        rawTurnSteps,
+        compactedSinceLastCall
+      };
     });
 
     if (parentDbRes.empty) {
@@ -5641,7 +8303,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       return emptyPayload;
     }
 
-    const { inc, userStepsCount, isSubagentWakeTurns, rawTurnSteps } = parentDbRes;
+    const { inc, userStepsCount, isSubagentWakeTurns, rawTurnSteps, compactedSinceLastCall } = parentDbRes;
     markUncSlowIfExceeded(uncParent, tParentWallStart, 1500);
     setIncrementalMetrics(dbPath, inc);
 
@@ -5798,6 +8460,57 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
     const isFullMetrics = activeConfig.metricsMode === 'full';
     const turnsUnitEn = isSubagentWakeTurns ? (userStepsCount === 1 ? 'wake' : 'wakes') : (userStepsCount === 1 ? 'turn' : 'turns');
     const turnsUnitZh = isSubagentWakeTurns ? '次唤醒' : '轮提问';
+    const clampedPct = Math.max(0, Math.min(100, ctxPct));
+    const ringVisualPct = last.ctx > 0 && clampedPct < 5 ? 5 : clampedPct;
+    const ringCircum = 36.44;
+    const ringOffset = (ringCircum * (1 - ringVisualPct / 100)).toFixed(2);
+    const ringSvg = `<svg class="ag-ctx-ring ag-ctx-ring-right ${ctxClass}" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ctx-ring-track" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1"/><circle class="ag-ctx-ring-fill" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="${ringCircum}" stroke-dashoffset="${ringOffset}" transform="rotate(-90 8 8)"/></svg>`;
+    const usedTokStr = fmtTok(last.ctx);
+    const ctxRatioStr =
+      usedTokStr.endsWith('k') && limitStr.endsWith('k')
+        ? `${usedTokStr.slice(0, -1)}/${limitStr}`
+        : `${usedTokStr}/${limitStr}`;
+    const cachePctInt = Math.max(0, Math.min(100, Math.round(Number(lastCacheRate) || 0)));
+    const resolveCacheTier = (rateVal) =>
+      rateVal >= 95 ? 'good' : rateVal >= 90 ? 'fair' : rateVal >= 50 ? 'low' : 'bad';
+    const lastCacheTier = resolveCacheTier(Number(lastCacheRate) || 0);
+    const sessionCacheTier = resolveCacheTier(Number(sessionCacheRate) || 0);
+    const ctxVolTier = last.ctx > 400000 ? 'bad' : last.ctx >= 200000 ? 'fair' : 'good';
+    const compactPillTag = compactedSinceLastCall
+      ? `<span class="ag-sep">·</span><span class="ag-ctx-compacted-dot" title="${isEnMetrics ? 'Compacted since last response' : '上一轮刚完成上下文自动压缩'}">${isEnMetrics ? 'Cmp' : '已压'}</span>`
+      : '';
+
+    // Official Context Window Breakdown aligned to API-verified `last.ctx` so Instr + Conv === Used
+    const hasBreakdown = typeof last.convCtx === 'number' && last.estCtx > 0;
+    const rawInstrEst = hasBreakdown ? Math.max(0, last.estCtx - Math.min(last.convCtx, last.estCtx)) : 0;
+    const instrTok = hasBreakdown ? Math.min(last.ctx, Math.round(last.ctx * (rawInstrEst / last.estCtx))) : 0;
+    const convTok = hasBreakdown ? Math.max(0, last.ctx - instrTok) : last.ctx;
+    const freeTok = Math.max(0, contextLimitTokens - last.ctx);
+    const instrBarPct = contextLimitTokens > 0 ? Math.min(100, (instrTok / contextLimitTokens) * 100) : 0;
+    const convBarPct = contextLimitTokens > 0 ? Math.min(100 - instrBarPct, (convTok / contextLimitTokens) * 100) : 0;
+
+    const ctxBreakdownSectionEn = [
+      `<div class="ag-tt-hdr"><span>Context Window</span><span class="ag-tt-hdr-meta ag-tt-num-${ctxVolTier}">${clampedPct}% used · ${fmtTok(last.ctx)} / ${limitStr}</span></div>`,
+      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
+      hasBreakdown
+        ? `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-instr"></i>Instructions &amp; tools <b>${fmtTok(instrTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>Conversation <b>${fmtTok(convTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>Free <b>${fmtTok(freeTok)}</b></span></div>`
+        : `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>Used <b>${fmtTok(last.ctx)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>Free <b>${fmtTok(freeTok)}</b></span></div>`,
+      compactedSinceLastCall
+        ? `<div class="ag-tt-compact-note">⟳ Compacted since the last response; counts update after the next turn.</div>`
+        : ''
+    ].join('');
+
+    const ctxBreakdownSectionZh = [
+      `<div class="ag-tt-hdr"><span>上下文窗口</span><span class="ag-tt-hdr-meta ag-tt-num-${ctxVolTier}">已用 ${clampedPct}% · ${fmtTok(last.ctx)} / ${limitStr}</span></div>`,
+      `<div class="ag-tt-ctx-stack" role="img"><span class="ag-tt-ctx-seg-instr" style="width:${instrBarPct.toFixed(1)}%"></span><span class="ag-tt-ctx-seg-conv" style="width:${convBarPct.toFixed(1)}%"></span></div>`,
+      hasBreakdown
+        ? `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-instr"></i>指令与工具 <b>${fmtTok(instrTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>对话上下文 <b>${fmtTok(convTok)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>剩余可用 <b>${fmtTok(freeTok)}</b></span></div>`
+        : `<div class="ag-tt-ctx-legend"><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-conv"></i>当前已用 <b>${fmtTok(last.ctx)}</b></span><span class="ag-tt-leg-item"><i class="ag-tt-swatch ag-tt-swatch-free"></i>剩余可用 <b>${fmtTok(freeTok)}</b></span></div>`,
+      compactedSinceLastCall
+        ? `<div class="ag-tt-compact-note">⟳ 上一轮回复后已完成上下文自动压缩，下一轮将刷新水位。</div>`
+        : ''
+    ].join('');
+
     let inlineHtml = '';
     let tooltipHtml = '';
 
@@ -5805,15 +8518,15 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       const subInlineHtml =
         childCount > 0 ? `<span class="ag-sep">·</span><span class="ag-sub-badge">+${childCount} sub</span>` : '';
       inlineHtml = [
-        `<span>${Math.round(displayTps)} tok/s</span>`,
+        `<span class="ag-ring-after">${Math.round(displayTps)}tok/s</span>`,
         `<span class="ag-sep">·</span>`,
-        `<span>${useStream ? 'TTFT' : 'Hold'} ${last.ttft.toFixed(1)}s</span>`,
-        `<span class="ag-sep">·</span>`,
-        `<span>Ctx ${fmtTok(last.ctx)}/${limitStr} <span class="${ctxClass}">(${ctxPct}%)</span></span>`,
+        `<span class="${ctxClass}">${ctxRatioStr}</span>`,
         `<span class="ag-sep">·</span>`,
         `<span>Out ${fmtTok(last.outTok)}</span>`,
+        compactPillTag,
         subInlineHtml,
-        zhWarnInlineHtml
+        zhWarnInlineHtml,
+        ringSvg
       ].join('');
 
       const turnOutDetailEn = turnAllThinkUnreported
@@ -5860,45 +8573,40 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
 
       tooltipHtml = isEnMetrics
         ? [
-            `<div class="ag-tt-hdr">Latest Call (Gen #${last.idx + 1})</div>`,
+            ctxBreakdownSectionEn,
+            `<div class="ag-tt-hdr ag-tt-sec">Latest Call (Gen #${last.idx + 1})</div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Throughput</span><span class="ag-tt-val">${useStream ? `Stream ${rawStreamTps.toFixed(1)} tok/s | ` : ''}E2E ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Latency</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | Stream ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s` : `Wait ${last.ttft.toFixed(2)}s | Flush ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s`}</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Context</span><span class="ag-tt-val">${fmtNum(last.ctx)} (New ${fmtNum(last.inTok)} + Cache ${fmtNum(last.cacheRead)}, ${lastCacheRate}%)</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Step Output</span><span class="ag-tt-val">${stepOutValEn}</span></div>`,
             turnRowHtml,
             `<div class="ag-tt-hdr ag-tt-sec">Session Total (${userStepsCount} ${turnsUnitEn} / ${valid.length} calls)</div>`,
-            `<div class="ag-tt-row"><span class="ag-tt-lbl">Compaction</span><span class="ag-tt-val">${fmtTok(last.ctx)} / ${limitStr} (${ctxPct}%) · ${fmtTok(remainCtx)} left</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Total Input</span><span class="ag-tt-val">New ${fmtTok(totalIn)} + Cache ${fmtTok(totalCache)} (${sessionCacheRate}% hit)</span></div>`,
             subRowHtml,
             outputRowHtml
           ].join('')
         : [
-            `<div class="ag-tt-hdr">本轮最新调用 (Gen #${last.idx + 1})</div>`,
+            ctxBreakdownSectionZh,
+            `<div class="ag-tt-hdr ag-tt-sec">本轮最新调用 (Gen #${last.idx + 1})</div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">生成速度</span><span class="ag-tt-val">${useStream ? `流式 ${rawStreamTps.toFixed(1)} tok/s | ` : ''}端到端（含等待） ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">响应耗时</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | 流式 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s` : `等待 ${last.ttft.toFixed(2)}s | 刷出 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s`}</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">当前上下文</span><span class="ag-tt-val">${fmtNum(last.ctx)} (新增 ${fmtNum(last.inTok)} + 缓存 ${fmtNum(last.cacheRead)}, ${lastCacheRate}%)</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">本步输出量</span><span class="ag-tt-val">${stepOutValZh}</span></div>`,
             turnRowHtml,
             `<div class="ag-tt-hdr ag-tt-sec">当前会话累计 (${userStepsCount} ${turnsUnitZh} / ${valid.length} 次有效调用)</div>`,
-            `<div class="ag-tt-row"><span class="ag-tt-lbl">压缩水位线</span><span class="ag-tt-val">${fmtTok(last.ctx)} / ${limitStr} (${ctxPct}%) · 距压缩余 ${fmtTok(remainCtx)}</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">累计输入量</span><span class="ag-tt-val">新增 ${fmtTok(totalIn)} + 缓存读取 ${fmtTok(totalCache)} (命中率 ${sessionCacheRate}%)</span></div>`,
             subRowHtml,
             outputRowHtml,
             zhWarnRowHtml
           ].join('');
     } else {
-      const clampedPct = Math.max(0, Math.min(100, ctxPct));
-      const ringVisualPct = last.ctx > 0 && clampedPct < 5 ? 5 : clampedPct;
-      const ringCircum = 36.44;
-      const ringOffset = (ringCircum * (1 - ringVisualPct / 100)).toFixed(2);
-      const ringSvg = `<svg class="ag-ctx-ring ${ctxClass}" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ctx-ring-track" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1"/><circle class="ag-ctx-ring-fill" cx="8" cy="8" r="5.8" fill="none" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="${ringCircum}" stroke-dashoffset="${ringOffset}" transform="rotate(-90 8 8)"/></svg>`;
-
       inlineHtml = [
-        ringSvg,
-        `<span class="ag-ring-after">${Math.round(displayTps)} tok/s</span>`,
+        `<span class="ag-ring-after">${Math.round(displayTps)}tok/s</span>`,
         `<span class="ag-sep">·</span>`,
-        `<span>${useStream ? 'TTFT' : 'Hold'} ${last.ttft.toFixed(1)}s</span>`,
-        zhWarnInlineHtml
+        `<span class="${ctxClass}">${ctxRatioStr}</span>`,
+        compactPillTag,
+        zhWarnInlineHtml,
+        ringSvg
       ].join('');
 
       const turnDisplayNum = userStepsCount > 0 ? userStepsCount : last.idx + 1;
@@ -5915,12 +8623,6 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       const thinkRatioPct = splitSum > 0 ? Math.round(((effectiveTurnThink || 0) / splitSum) * 100) : 0;
       const respRatioPct = 100 - thinkRatioPct;
 
-      const resolveCacheTier = (rateVal) =>
-        rateVal >= 95 ? 'good' : rateVal >= 90 ? 'fair' : rateVal >= 50 ? 'low' : 'bad';
-      const lastCacheTier = resolveCacheTier(Number(lastCacheRate) || 0);
-      const sessionCacheTier = resolveCacheTier(Number(sessionCacheRate) || 0);
-      const ctxVolTier = last.ctx > 400000 ? 'bad' : last.ctx >= 200000 ? 'fair' : 'good';
-
       const compactSplitRowEn = effectiveThinkUnreported
         ? `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Output</span><span class="ag-tt-val">${fmtTok(effectiveTurnOut)} <span class="ag-tt-lbl">(Think+Resp merged)</span></span></div>`
         : `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Output Split</span><span class="ag-tt-split-group"><span class="ag-tt-split-ratio ag-tt-think-lbl">Think ${thinkRatioPct}%</span><span class="ag-tt-split-track"><span class="ag-tt-split-think" style="width:${thinkRatioPct}%"></span><span class="ag-tt-split-resp" style="width:${respRatioPct}%"></span></span><span class="ag-tt-split-ratio ag-tt-resp-lbl">Resp ${respRatioPct}%</span></span></div>`;
@@ -5932,22 +8634,20 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
 
       tooltipHtml = isEnMetrics
         ? [
-            `<div class="ag-tt-hdr"><span>Current Turn</span><span class="ag-tt-hdr-meta">${turnHdrLabelEn} · ${effectiveTurnSteps} ${effectiveTurnSteps === 1 ? 'step' : 'steps'} · ${turnDurStr}</span></div>`,
+            ctxBreakdownSectionEn,
+            `<div class="ag-tt-hdr ag-tt-sec"><span>Cache &amp; Telemetry</span><span class="ag-tt-hdr-meta">${turnHdrLabelEn} · ${effectiveTurnSteps} ${effectiveTurnSteps === 1 ? 'step' : 'steps'} · ${userStepsCount} ${turnsUnitEn}</span></div>`,
+            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Prompt Cache</span><span class="ag-tt-compact-right"><span class="ag-tt-val">+${fmtTok(effectiveTurnIn)} new</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">Turn ${lastCacheRate}%</span><span class="ag-tt-lbl">· Avg <b class="ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</b></span></span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Throughput</span><span class="ag-tt-val">${useStream ? `Stream ${rawStreamTps.toFixed(1)} tok/s | ` : ''}E2E ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">Latency</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | Stream ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s` : `Wait ${last.ttft.toFixed(2)}s | Flush ${last.stream.toFixed(2)}s | Total ${last.totDur.toFixed(2)}s`}</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">Net Input</span><span class="ag-tt-compact-right"><span class="ag-tt-val">+${fmtTok(effectiveTurnIn)}</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">Cache ${lastCacheRate}%</span></span></div>`,
-            compactSplitRowEn,
-            `<div class="ag-tt-hdr ag-tt-sec"><span>Session Total</span><span class="ag-tt-hdr-meta">${userStepsCount} ${turnsUnitEn} / ${valid.length} calls</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-bar-group"><span class="ag-tt-ctx-bar"><span class="ag-tt-ctx-fill ${ctxClass}" style="width:${clampedPct}%"></span></span><span class="ag-tt-bar-lbl ag-tt-num-${ctxVolTier}">${fmtTok(last.ctx)}/${limitStr} (${ctxPct}%)</span></span><span class="ag-tt-nowrap"><span class="ag-tt-lbl">Avg Cache </span><span class="ag-tt-val ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</span></span></div>`
+            compactSplitRowEn
           ].join('')
         : [
-            `<div class="ag-tt-hdr"><span>当前轮次</span><span class="ag-tt-hdr-meta">${turnHdrLabelZh} 总${effectiveTurnSteps}步 共耗时${turnDurStr}</span></div>`,
+            ctxBreakdownSectionZh,
+            `<div class="ag-tt-hdr ag-tt-sec"><span>缓存与轮次指标</span><span class="ag-tt-hdr-meta">${turnHdrLabelZh} (${effectiveTurnSteps}步/${turnDurStr}) · 累计${userStepsCount}${turnsUnitZh}</span></div>`,
+            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">缓存与净增</span><span class="ag-tt-compact-right"><span class="ag-tt-val">净增 +${fmtTok(effectiveTurnIn)}</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">本轮 ${lastCacheRate}%</span><span class="ag-tt-lbl">· 均缓 <b class="ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</b></span></span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">生成速度</span><span class="ag-tt-val">${useStream ? `流式 ${rawStreamTps.toFixed(1)} tok/s | ` : ''}端到端 ${e2eTps.toFixed(1)} tok/s</span></div>`,
             `<div class="ag-tt-row"><span class="ag-tt-lbl">响应耗时</span><span class="ag-tt-val">${useStream ? `TTFT ${last.ttft.toFixed(2)}s | 流式 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s` : `等待 ${last.ttft.toFixed(2)}s | 刷出 ${last.stream.toFixed(2)}s | 总计 ${last.totDur.toFixed(2)}s`}</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-lbl">本轮净增</span><span class="ag-tt-compact-right"><span class="ag-tt-val">+${fmtTok(effectiveTurnIn)}</span><span class="ag-tt-cache-tag ag-cache-${lastCacheTier}">缓存率 ${lastCacheRate}%</span></span></div>`,
             compactSplitRowZh,
-            `<div class="ag-tt-hdr ag-tt-sec"><span>会话总计</span><span class="ag-tt-hdr-meta">${userStepsCount} ${turnsUnitZh} / ${valid.length} 次调用</span></div>`,
-            `<div class="ag-tt-row ag-tt-row-merged"><span class="ag-tt-bar-group"><span class="ag-tt-ctx-bar"><span class="ag-tt-ctx-fill ${ctxClass}" style="width:${clampedPct}%"></span></span><span class="ag-tt-bar-lbl ag-tt-num-${ctxVolTier}">${fmtTok(last.ctx)}/${limitStr} (${ctxPct}%)</span></span><span class="ag-tt-nowrap"><span class="ag-tt-lbl">全轮次平均缓存 </span><span class="ag-tt-val ag-tt-num-${sessionCacheTier}">${sessionCacheRate}%</span></span></div>`,
             zhWarnRowHtml
           ].join('');
     }
@@ -5955,6 +8655,14 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
     const uncBackoffActive = Boolean(
       childSnap?.uncBackoffActive || (uncParent && Date.now() < wslUncBackoffUntil)
     );
+    const parentBilledOut = Math.max(totalOut, (totalThink || 0) + (totalResp || 0));
+    const childBilledOut = Math.max(childOut, (childThink || 0) + (childResp || 0));
+    const quotaUsageTotals = {
+      calls: valid.length + childCalls,
+      inTok: totalIn + childIn,
+      cacheTok: totalCache + childCache,
+      billedOut: parentBilledOut + childBilledOut
+    };
     const payload = {
       cascadeId,
       hasData: true,
@@ -5963,6 +8671,7 @@ function parseConversationMetrics(cascadeId, endpointOrDir, precomputedState = n
       isDraining,
       partialStale,
       uncBackoffActive,
+      quotaUsageTotals,
       inlineHtml,
       tooltipHtml
     };
@@ -6574,6 +9283,20 @@ async function ensureBrowserWatcher(endpoint, port, browserWsPath = '', isFallba
       clearTimeout(watcherConnectTimer);
       if (browserWatchers.get(watcherKey) === watcherEntry) {
         browserWatchers.delete(watcherKey);
+      }
+      if (
+        !watcherEntry.closing &&
+        isEventDiscoveryEnabled() &&
+        browserWatchers.size === 0 &&
+        attachingTargetIds.size === 0 &&
+        !hasAnyAttachedHostPageTarget()
+      ) {
+        observeQuotaClientSessionLifecycle({
+          reachableChannelCount: 0,
+          attachingCount: 0,
+          liveBrowserWatcherCount: 0,
+          eventDiscoveryEnabled: true
+        });
       }
       if (!watcherEntry.closing && isEventDiscoveryEnabled()) {
         const until = Date.now() + 5000;
@@ -7439,10 +10162,13 @@ function attachTarget(target, endpoint) {
       let queuedMetricsSync = null;
 
       const syncMetricsForSessionInner = async (force = false, skipDomEval = false) => {
-        if (target.type === 'iframe' || !DatabaseSync || !activeConfig.modules.metrics || !activeConfig.enabled) return;
+        const metricsUiOn = Boolean(activeConfig.modules?.metrics);
+        const smartQuotaOn = isQuotaSmartRefreshGateOpen();
+        if (target.type === 'iframe' || !DatabaseSync || !activeConfig.enabled || (!metricsUiOn && !smartQuotaOn)) return;
 
         // 仅在尚未获知前端订阅或强制重同步时向前端发起 Runtime.evaluate，日常靠 __agRequestMetrics 绑定事件实时驱动
-        if (!skipDomEval && (!hasExplicitSubscription || force)) {
+        const targetExplicitlyHidden = !metricsUiOn && targetQuotaVisibility.get(target.id)?.visible === false && watchedCascadeIds.length > 0;
+        if (!skipDomEval && !targetExplicitlyHidden && (!hasExplicitSubscription || force)) {
           const evalRes = await send('Runtime.evaluate', {
             expression: `(function(){
               if (Array.isArray(window.__ag_watched_cascade_ids) && typeof window.__ag_watched_cascade_sig === 'string') {
@@ -7498,10 +10224,14 @@ function attachTarget(target, endpoint) {
             }
           }
         }
-        if (watchedCascadeIds.length === 0) return;
+        if (watchedCascadeIds.length === 0) {
+          setQuotaTargetDrainingState(target.id, false);
+          return;
+        }
 
         const currentEndpoint = attachedTargets.get(target.id)?.endpoint || endpoint;
         const pendingUpdates = [];
+        let anyTargetDraining = false;
 
         for (const cid of watchedCascadeIds) {
           let cState = perCascadeState.get(cid);
@@ -7536,6 +10266,14 @@ function attachTarget(target, endpoint) {
             }
             continue;
           }
+          if (payload.isDraining) {
+            anyTargetDraining = true;
+          }
+          if (payload.hasData && payload.quotaUsageTotals) {
+            recordQuotaReservoirObservation(cid, payload.quotaUsageTotals, {
+              isIncomplete: Boolean(payload.isDraining || payload.partialStale)
+            });
+          }
 
           const renderedSig = `${payload.hasData ? '1' : '0'}:${payload.dbFound ? '1' : '0'}\n${payload.inlineHtml || ''}\n${payload.tooltipHtml || ''}`;
           if (force || renderedSig !== cState.lastRenderedSig) {
@@ -7553,14 +10291,24 @@ function attachTarget(target, endpoint) {
           }
         }
 
+        setQuotaTargetDrainingState(target.id, anyTargetDraining);
+
         if (pendingUpdates.length > 0) {
-          const pushPayloads = pendingUpdates.map((u) => u.payload);
-          const pushRes = await send('Runtime.evaluate', {
-            expression: `if (typeof window.__ag_render_metrics === 'function') { for (const p of ${JSON.stringify(pushPayloads)}) { window.__ag_render_metrics(p); } }`,
-            returnByValue: false
-          });
-          const pushOk = Boolean(pushRes && !pushRes.error && !pushRes.result?.exceptionDetails);
-          if (pushOk) {
+          if (metricsUiOn) {
+            const pushPayloads = pendingUpdates.map((u) => u.payload);
+            const pushRes = await send('Runtime.evaluate', {
+              expression: `if (typeof window.__ag_render_metrics === 'function') { for (const p of ${JSON.stringify(pushPayloads)}) { window.__ag_render_metrics(p); } }`,
+              returnByValue: false
+            });
+            const pushOk = Boolean(pushRes && !pushRes.error && !pushRes.result?.exceptionDetails);
+            if (pushOk) {
+              for (const u of pendingUpdates) {
+                if (u.isTransientFallback || !u.state) continue;
+                u.state.lastRenderedSig = u.renderedSig;
+                u.state.lastPushedHash = u.canCommitHash ? u.sessionKey : '';
+              }
+            }
+          } else {
             for (const u of pendingUpdates) {
               if (u.isTransientFallback || !u.state) continue;
               u.state.lastRenderedSig = u.renderedSig;
@@ -7737,6 +10485,12 @@ function attachTarget(target, endpoint) {
               }
             }
             void ensurePreloadContextMenuHook();
+            if (activeConfig.modules?.quotaBar === true && !targetQuotaVisibility.has(target.id)) {
+              send('Runtime.evaluate', {
+                expression: 'window.__ag_report_quota_visibility_fn && window.__ag_report_quota_visibility_fn()',
+                returnByValue: false
+              }).catch(() => {});
+            }
           }
         } catch {}
       };
@@ -7845,6 +10599,12 @@ function attachTarget(target, endpoint) {
             await send('Runtime.addBinding', { name: '__agSetDarkPreset' });
             await send('Runtime.addBinding', { name: '__agSetLightPreset' });
             await send('Runtime.addBinding', { name: '__agSetUiLang' });
+            await send('Runtime.addBinding', { name: '__agSetMetricsOfficialBtnEnabled' });
+            await send('Runtime.addBinding', { name: '__agSetQuotaBarEnabled' });
+            await send('Runtime.addBinding', { name: '__agSetQuotaSmartRefresh' });
+            await send('Runtime.addBinding', { name: '__agReportQuotaVisibility' });
+            await send('Runtime.addBinding', { name: '__agSetTokenIconStyle' });
+            await send('Runtime.addBinding', { name: '__agQueryOfficialQuota' });
             await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
             await send('Runtime.addBinding', { name: '__agOpenInBrowser' });
             await send('Runtime.addBinding', { name: '__agOpenInEditor' });
@@ -8055,6 +10815,7 @@ function attachTarget(target, endpoint) {
               if (mode === 'dark' || mode === 'light') {
                 const prevMode = targetThemeModes.get(target.id);
                 targetThemeModes.set(target.id, mode);
+                syncAmarkHostThemeState({ mode });
                 if (prevMode !== mode) {
                   syncThemeToChildIframes(target.id, mode);
                 }
@@ -8089,6 +10850,7 @@ function attachTarget(target, endpoint) {
             const normDark = normalizeDarkPresetValue(msg.params.payload);
             syncDarkPresetToChildIframes(target.id, normDark);
             broadcastPresetToTargets('dark', normDark, target.id);
+            syncAmarkHostThemeState({ darkPreset: normDark });
             if (!SAFE_MODE) {
               persistDarkPresetToUserConfig(normDark);
             }
@@ -8101,6 +10863,7 @@ function attachTarget(target, endpoint) {
             const normLight = normalizeLightPresetValue(msg.params.payload);
             syncLightPresetToChildIframes(target.id, normLight);
             broadcastPresetToTargets('light', normLight, target.id);
+            syncAmarkHostThemeState({ lightPreset: normLight });
             if (!SAFE_MODE) {
               persistLightPresetToUserConfig(normLight);
             }
@@ -8115,6 +10878,81 @@ function attachTarget(target, endpoint) {
             if (persistedOk) {
               broadcastUiLangToTargets(normLang, target.id);
             }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetMetricsOfficialBtnEnabled') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const wantEnabled = normalizeMetricsOfficialBtnEnabledValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? true : persistMetricsOfficialBtnEnabledToUserConfig(wantEnabled, true);
+            if (persistedOk) {
+              broadcastMetricsOfficialBtnEnabledToTargets(wantEnabled, target.id);
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetQuotaBarEnabled') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const wantEnabled = normalizeQuotaBarEnabledValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? true : persistQuotaBarEnabledToUserConfig(wantEnabled, true);
+            if (persistedOk) {
+              broadcastQuotaBarEnabledToTargets(wantEnabled, target.id);
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetQuotaSmartRefresh') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const wantEnabled = normalizeQuotaSmartRefreshValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? false : persistQuotaSmartRefreshToUserConfig(wantEnabled, true);
+            if (persistedOk) {
+              broadcastQuotaSmartRefreshToTargets(wantEnabled, target.id);
+            } else {
+              const actualEnabled = Boolean(activeConfig.quotaBarSmartRefresh);
+              const rollbackExpr = `window.__ag_set_host_quota_smart_refresh && window.__ag_set_host_quota_smart_refresh(${JSON.stringify(actualEnabled)}, false)`;
+              send('Runtime.evaluate', { expression: rollbackExpr, returnByValue: false }).catch(() => {});
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agReportQuotaVisibility') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            handleQuotaVisibilityReport(target.id, msg.params.payload);
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSetTokenIconStyle') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled) {
+              return;
+            }
+            const normStyle = normalizeTokenIconStyleValue(msg.params.payload);
+            const persistedOk = SAFE_MODE ? true : persistTokenIconStyleToUserConfig(normStyle, true);
+            if (persistedOk) {
+              broadcastTokenIconStyleToTargets(normStyle, target.id);
+            }
+            return;
+          }
+          if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agQueryOfficialQuota') {
+            if (!hostConfirmed || target.type !== 'page' || !activeConfig.enabled || activeConfig.modules?.quotaBar !== true) {
+              return;
+            }
+            const reqId = String(msg.params.payload || '');
+            void queryOfficialQuotaViaAgyCli().then((res) => {
+              const payload = Object.assign({ reqId }, res || { ok: false, errorCode: 'cli_error' });
+              const expr = `window.__ag_on_official_quota_result && window.__ag_on_official_quota_result(${JSON.stringify(payload)})`;
+              if (res && res.ok) {
+                for (const [, entry] of attachedTargets.entries()) {
+                  if (entry?.hostConfirmed && entry.send && entry.type !== 'iframe') {
+                    entry.send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {});
+                  }
+                }
+              } else {
+                send('Runtime.evaluate', { expression: expr, returnByValue: false }).catch(() => {});
+              }
+            });
             return;
           }
           if (
@@ -8185,6 +11023,7 @@ function attachTarget(target, endpoint) {
                   latestVersion: updateCheckState.latestVersion,
                   updateAvailable: statusBefore.updateAvailable,
                   minAntigravityVersion: updateCheckState.minAntigravityVersion,
+                  ...(updateCheckState.minInsidersBuild ? { minInsidersBuild: updateCheckState.minInsidersBuild } : {}),
                   minNodeVersion: updateCheckState.minNodeVersion,
                   hostAppVersion: statusBefore.hostAppVersion,
                   incompatibleHost: statusBefore.incompatibleHost,
@@ -8208,6 +11047,7 @@ function attachTarget(target, endpoint) {
                 latestVersion: updateCheckState.latestVersion,
                 updateAvailable: statusBefore.updateAvailable,
                 minAntigravityVersion: updateCheckState.minAntigravityVersion,
+                ...(updateCheckState.minInsidersBuild ? { minInsidersBuild: updateCheckState.minInsidersBuild } : {}),
                 minNodeVersion: updateCheckState.minNodeVersion,
                 hostAppVersion: statusBefore.hostAppVersion,
                 incompatibleHost: statusBefore.incompatibleHost,
@@ -8279,6 +11119,20 @@ function attachTarget(target, endpoint) {
           targetLightPresets.delete(target.id);
         }
         finishAttach(false);
+        pruneStaleQuotaTargetMaps();
+        if (
+          isEventDiscoveryEnabled() &&
+          browserWatchers.size === 0 &&
+          attachingTargetIds.size === 0 &&
+          !hasAnyAttachedHostPageTarget()
+        ) {
+          observeQuotaClientSessionLifecycle({
+            reachableChannelCount: 0,
+            attachingCount: 0,
+            liveBrowserWatcherCount: 0,
+            eventDiscoveryEnabled: true
+          });
+        }
       };
       ws.addEventListener('close', closeHandler);
       ws.addEventListener('error', closeHandler);
@@ -8984,12 +11838,16 @@ function probeRunningHostProcesses(channelMode = 'auto', endpoints = [], reachab
         if (hasCdpFlag && pidNum > 0) {
           knownNonHostPids.add(pidNum);
         }
+        const exePathStr = String(item.exe || '').trim();
+        if (exePathStr) {
+          writeWin32HostExeCacheEntry(ROOT_DIR, ch, exePathStr, 'running-process');
+        }
         return {
           pid: pidNum,
           channel: ch,
           elapsedSec: Number.isFinite(Number(item.elapsedSec)) ? Number(item.elapsedSec) : Infinity,
           appPath: '',
-          exePath: String(item.exe || ''),
+          exePath: exePathStr,
           cmd,
           hasCdpFlag,
           hasUpdatedFlag: /--updated(?:\s|$)/i.test(cmd)
@@ -9092,18 +11950,33 @@ function computeColdStartTakeoverWindowSec(proc, endpoint) {
 }
 
 const WIN32_LNK_SIG_FILE = path.join(os.tmpdir(), 'ag-win32-lnk-sig.json');
+const WIN32_LNK_HEAL_BACKOFF_MS = [60000, 300000, 900000, 3600000];
 let isWin32LnkHealing = false;
 let lastWin32ExeSigMem = null;
+let lastWin32HealAttemptSig = '';
+let win32LnkHealConsecutiveFailures = 0;
+let win32LnkHealNextRetryAt = 0;
 
 function ensureWin32CdpShortcutsIfUpdated(forceHeal = false) {
   if (SAFE_MODE || RUN_ONCE || process.platform !== 'win32' || isWin32LnkHealing) return;
-  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
-  const exeCandidates = [
-    path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
-    path.join(progFiles, 'Antigravity', 'Antigravity.exe'),
-    path.join(localAppData, 'Programs', 'Antigravity - Insiders', 'Antigravity - Insiders.exe')
-  ];
+  const exeCandidates = Array.from(
+    new Set(
+      [
+        resolveWin32HostExeFast({
+          channel: 'stable',
+          targetDir: ROOT_DIR,
+          configWin32HostExe: activeConfig.win32HostExe
+        }).exePath,
+        resolveWin32HostExeFast({
+          channel: 'insiders',
+          targetDir: ROOT_DIR,
+          configWin32HostExe: activeConfig.win32HostExe
+        }).exePath,
+        ...getWin32DefaultExeCandidates('stable'),
+        ...getWin32DefaultExeCandidates('insiders')
+      ].filter(Boolean)
+    )
+  );
   const sigParts = [];
   for (const exe of exeCandidates) {
     try {
@@ -9118,7 +11991,13 @@ function ensureWin32CdpShortcutsIfUpdated(forceHeal = false) {
     const saved = readJsonSafe(WIN32_LNK_SIG_FILE, null);
     lastWin32ExeSigMem = saved && typeof saved.sig === 'string' ? saved.sig : '';
   }
+  if (currentSig !== lastWin32HealAttemptSig) {
+    lastWin32HealAttemptSig = currentSig;
+    win32LnkHealConsecutiveFailures = 0;
+    win32LnkHealNextRetryAt = 0;
+  }
   if (!forceHeal && currentSig === lastWin32ExeSigMem) return;
+  if (!forceHeal && Date.now() < win32LnkHealNextRetryAt) return;
 
   const allowStable = activeConfig.channel !== 'insiders';
   const allowInsiders = activeConfig.channel !== 'stable';
@@ -9162,15 +12041,17 @@ function ensureWin32CdpShortcutsIfUpdated(forceHeal = false) {
     `    }`,
     `  }`,
     `}`,
-    `$hkcuClasses = 'HKCU:\\Software\\Classes'; $hklmClasses = 'HKLM:\\Software\\Classes'`,
+    `$hkcuRoot = [Microsoft.Win32.Registry]::CurrentUser; $hklmRoot = [Microsoft.Win32.Registry]::LocalMachine`,
+    `$classesPrefix = 'Software\\Classes'`,
     `$shellContainers = @('Directory\\shell', 'Directory\\Background\\shell', '*\\shell', 'Drive\\shell')`,
     `function Heal-AgVerb([string]$relVerbPath) {`,
-    `  $hkcuVerb = Join-Path $hkcuClasses $relVerbPath; $hkcuCmd = Join-Path $hkcuVerb 'command'`,
-    `  $hklmVerb = Join-Path $hklmClasses $relVerbPath; $hklmCmd = Join-Path $hklmVerb 'command'`,
-    `  $srcCmdPath = if (Test-Path -LiteralPath $hkcuCmd) { $hkcuCmd } elseif (Test-Path -LiteralPath $hklmCmd) { $hklmCmd } else { $null }`,
-    `  if (-not $srcCmdPath) { return }`,
+    `  $verbSub = "$classesPrefix\\$relVerbPath"; $cmdSub = "$verbSub\\command"`,
+    `  $hkcuCmdKey = $null; $hklmCmdKey = $null`,
     `  try {`,
-    `    $rawCmd = [string](Get-Item -LiteralPath $srcCmdPath -ErrorAction Stop).GetValue('')`,
+    `    $hkcuCmdKey = $hkcuRoot.OpenSubKey($cmdSub)`,
+    `    $srcCmdKey = if ($hkcuCmdKey) { $hkcuCmdKey } else { $hklmCmdKey = $hklmRoot.OpenSubKey($cmdSub); $hklmCmdKey }`,
+    `    if (-not $srcCmdKey) { return }`,
+    `    $rawCmd = [string]$srcCmdKey.GetValue('')`,
     `    $m = [regex]::Match($rawCmd.Trim(), '^(?:"([^"]+\\.exe)"|([^\\s"]+\\.exe))(?:\\s+(.*))?$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)`,
     `    if (-not $m.Success) { return }`,
     `    $exe = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }`,
@@ -9179,25 +12060,45 @@ function ensureWin32CdpShortcutsIfUpdated(forceHeal = false) {
     `    if (-not (($leaf -ieq 'Antigravity.exe' -and $allowStable) -or ($leaf -ieq 'Antigravity - Insiders.exe' -and $allowInsiders))) { return }`,
     `    if ($tail -match '(^|\\s)--remote-debugging-port(=|\\s|$)') { return }`,
     `    $newCmd = if ($tail) { '"' + $exe + '" --remote-debugging-port=0 ' + $tail } else { '"' + $exe + '" --remote-debugging-port=0' }`,
-    `    $createdVerb = -not (Test-Path -LiteralPath $hkcuVerb); $shadowedHklm = -not (Test-Path -LiteralPath $hkcuCmd)`,
-    `    if (-not (Test-Path -LiteralPath $hkcuCmd)) { [void](New-Item -Path $hkcuCmd -Force -ErrorAction Stop) }`,
-    `    if ($shadowedHklm -and (Test-Path -LiteralPath $hklmVerb)) {`,
-    `      $sv = Get-Item -LiteralPath $hklmVerb -ErrorAction SilentlyContinue`,
-    `      if ($sv) {`,
-    `        $dt = $sv.GetValue(''); if ($null -ne $dt -and [string]$dt -ne '') { Set-ItemProperty -LiteralPath $hkcuVerb -Name '(Default)' -Value ([string]$dt) -ErrorAction SilentlyContinue }`,
-    `        $ic = $sv.GetValue('Icon'); if ($null -ne $ic -and [string]$ic -ne '') { Set-ItemProperty -LiteralPath $hkcuVerb -Name 'Icon' -Value ([string]$ic) -ErrorAction SilentlyContinue }`,
+    `    $hkcuVerbCheck = $hkcuRoot.OpenSubKey($verbSub)`,
+    `    $createdVerb = ($null -eq $hkcuVerbCheck)`,
+    `    if ($hkcuVerbCheck) { $hkcuVerbCheck.Dispose() }`,
+    `    $shadowedHklm = ($null -eq $hkcuCmdKey)`,
+    `    if ($shadowedHklm) {`,
+    `      $hkcuVerbWrite = $hkcuRoot.CreateSubKey($verbSub, $true)`,
+    `      if ($hkcuVerbWrite) {`,
+    `        try {`,
+    `          $hklmVerbKey = $hklmRoot.OpenSubKey($verbSub)`,
+    `          if ($hklmVerbKey) {`,
+    `            try {`,
+    `              $dt = $hklmVerbKey.GetValue(''); if ($null -ne $dt -and [string]$dt -ne '') { $hkcuVerbWrite.SetValue('', [string]$dt) }`,
+    `              $ic = $hklmVerbKey.GetValue('Icon'); if ($null -ne $ic -and [string]$ic -ne '') { $hkcuVerbWrite.SetValue('Icon', [string]$ic) }`,
+    `            } finally { $hklmVerbKey.Dispose() }`,
+    `          }`,
+    `          if ($createdVerb) { $hkcuVerbWrite.SetValue('ChuanbanThemeCreatedVerbKey', 1, [Microsoft.Win32.RegistryValueKind]::DWord) }`,
+    `        } finally { $hkcuVerbWrite.Dispose() }`,
     `      }`,
-    `      if ($createdVerb) { Set-ItemProperty -LiteralPath $hkcuVerb -Name 'ChuanbanThemeCreatedVerbKey' -Value 1 -Type DWord -ErrorAction SilentlyContinue }`,
-    `      Set-ItemProperty -LiteralPath $hkcuCmd -Name 'ChuanbanThemeShadowedHklm' -Value 1 -Type DWord -ErrorAction SilentlyContinue`,
     `    }`,
-    `    Set-ItemProperty -LiteralPath $hkcuCmd -Name '(Default)' -Value $newCmd -ErrorAction Stop`,
-    `    $script:patched++`,
-    `  } catch {}`,
+    `    $hkcuCmdWrite = $hkcuRoot.CreateSubKey($cmdSub, $true)`,
+    `    if ($hkcuCmdWrite) {`,
+    `      try {`,
+    `        if ($shadowedHklm) { $hkcuCmdWrite.SetValue('ChuanbanThemeShadowedHklm', 1, [Microsoft.Win32.RegistryValueKind]::DWord) }`,
+    `        $hkcuCmdWrite.SetValue('', $newCmd)`,
+    `        $script:patched++`,
+    `      } finally { $hkcuCmdWrite.Dispose() }`,
+    `    }`,
+    `  } catch {} finally {`,
+    `    if ($hkcuCmdKey) { $hkcuCmdKey.Dispose() }`,
+    `    if ($hklmCmdKey) { $hklmCmdKey.Dispose() }`,
+    `  }`,
     `}`,
     `foreach ($c in $shellContainers) {`,
     `  $vns = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)`,
-    `  foreach ($r in @($hkcuClasses, $hklmClasses)) { $cp = Join-Path $r $c; if (Test-Path -LiteralPath $cp) { Get-ChildItem -LiteralPath $cp -ErrorAction SilentlyContinue | ForEach-Object { [void]$vns.Add($_.PSChildName) } } }`,
-    `  foreach ($vn in $vns) { Heal-AgVerb (Join-Path $c $vn) }`,
+    `  foreach ($r in @($hkcuRoot, $hklmRoot)) {`,
+    `    $ck = $r.OpenSubKey("$classesPrefix\\$c")`,
+    `    if ($ck) { try { foreach ($sn in $ck.GetSubKeyNames()) { [void]$vns.Add($sn) } } finally { $ck.Dispose() } }`,
+    `  }`,
+    `  foreach ($vn in $vns) { Heal-AgVerb "$c\\$vn" }`,
     `}`,
     `foreach ($ar in @('Applications\\Antigravity.exe\\shell\\open', 'Applications\\Antigravity - Insiders.exe\\shell\\open', 'antigravity\\shell\\open', 'antigravity-insiders\\shell\\open')) { Heal-AgVerb $ar }`,
     `Write-Output "PATCHED=$patched"`
@@ -9206,10 +12107,22 @@ function ensureWin32CdpShortcutsIfUpdated(forceHeal = false) {
   const child = execFile(
     'powershell',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psHeal],
-    { windowsHide: true, timeout: 15000 },
+    { windowsHide: true, timeout: 30000 },
     (err, stdout) => {
       isWin32LnkHealing = false;
-      if (err) return;
+      if (err) {
+        win32LnkHealConsecutiveFailures++;
+        const idx = Math.min(win32LnkHealConsecutiveFailures - 1, WIN32_LNK_HEAL_BACKOFF_MS.length - 1);
+        const backoffMs = WIN32_LNK_HEAL_BACKOFF_MS[idx];
+        win32LnkHealNextRetryAt = Date.now() + backoffMs;
+        const reason = err.killed ? 'timeout' : err.message || String(err);
+        logDaemonEvent(
+          `[Daemon] Win32 shortcut/registry self-heal failed (${reason}, attempt #${win32LnkHealConsecutiveFailures}); next retry in ${Math.round(backoffMs / 1000)}s.`
+        );
+        return;
+      }
+      win32LnkHealConsecutiveFailures = 0;
+      win32LnkHealNextRetryAt = 0;
       lastWin32ExeSigMem = currentSig;
       const m = String(stdout || '').match(/PATCHED=(\d+)/);
       const patchedCount = m ? parseInt(m[1], 10) || 0 : 0;
@@ -10126,6 +13039,15 @@ async function sync() {
         }
       }
     }
+    observeQuotaClientSessionLifecycle(
+      {
+        reachableChannelCount: reachableChannels.size,
+        attachingCount: attachingTargetIds.size,
+        liveBrowserWatcherCount: browserWatchers.size,
+        eventDiscoveryEnabled: isEventDiscoveryEnabled()
+      },
+      Date.now()
+    );
   } finally {
     isSyncing = false;
   }

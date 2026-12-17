@@ -113,7 +113,7 @@ export function localizeAllLocalSkills(customOverridePath = overridePath, quiet 
         let changed = false;
 
         // Case 1: Folded / block description (`description: >-` or `description: |`)
-        const foldedRe = /^description:\s*(?:>[-+]?|\|[-+]?)?\s*\r?\n((?:[ \t]+.+\r?\n?)+)/m;
+        const foldedRe = /^description:\s*(?:>[-+]?|\|[-+]?)\s*\r?\n((?:[ \t]+.*\r?\n?)+)/m;
         const fmMatch = fmBody.match(foldedRe);
         if (fmMatch) {
           const joined = fmMatch[1]
