@@ -339,7 +339,19 @@ if (!IS_SHORT_LIVED_CLI) {
         !status.incompatibleHost &&
         !status.incompatibleNode
       );
-      if (!hasNewCompatible) return;
+      if (!hasNewCompatible) {
+        // Even if already at latest core (e.g. user clicked manual "立即热升级" in UI), ensure owner GitHub repo is synced
+        try {
+          const syncRepoScript = path.join(THEME_PATCH_ROOT, 'scripts', 'sync-public-github-repo.mjs');
+          if (fs.existsSync(syncRepoScript)) {
+            const syncMod = await import(`${pathToFileURL(syncRepoScript).href}?t=${Date.now()}`).catch(() => null);
+            if (syncMod && typeof syncMod.syncUpstreamToOwnerGithub === 'function') {
+              await syncMod.syncUpstreamToOwnerGithub();
+            }
+          }
+        } catch {}
+        return;
+      }
 
       console.log(`[AutoSync] New upstream chuanban release detected (${status.currentVersion || status.current} -> ${status.latestVersion || status.latest}). Syncing...`);
       const upgOk = await new Promise((resolve) => {
@@ -365,7 +377,20 @@ if (!IS_SHORT_LIVED_CLI) {
       }
       await ensureLocalSkillsLocalized(true);
 
+      // Automatically commit & push the new chuanban version to owner's public GitHub repo if present
       if (upgOk) {
+        try {
+          const syncRepoScript = path.join(THEME_PATCH_ROOT, 'scripts', 'sync-public-github-repo.mjs');
+          if (fs.existsSync(syncRepoScript)) {
+            const syncMod = await import(`${pathToFileURL(syncRepoScript).href}?t=${Date.now()}`).catch(() => null);
+            if (syncMod && typeof syncMod.syncUpstreamToOwnerGithub === 'function') {
+              const syncRes = await syncMod.syncUpstreamToOwnerGithub();
+              if (syncRes?.changed && syncRes?.ok) {
+                console.log(`[AutoSync] Pushed new chuanban v${syncRes.coreVersion} to owner GitHub repo.`);
+              }
+            }
+          }
+        } catch {}
         console.log('[AutoSync] Upstream chuanban core upgraded cleanly; handing off to watchdog for fresh reload.');
         setTimeout(() => process.exit(0), 600);
       }
