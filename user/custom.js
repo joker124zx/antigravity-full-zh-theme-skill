@@ -164,6 +164,11 @@
   const RE_TODAY_TIME = /\(Today\s+([^)]+)\)/g;
   const RE_YESTERDAY_TIME = /\(Yesterday\s+([^)]+)\)/g;
   const RE_TRAJECTORY_ID = /^Trajectory ID:\s*(.+)$/;
+  const RE_MODEL_UNAVAIL_RETRY_FULL = /^Model unavailable,\s*retrying in\s+(\d+)\s*s\s*\(attempt\s+(\d+)\/(\d+)\)$/i;
+  const RE_MODEL_UNAVAIL_RETRY_SEC = /^Model unavailable,\s*retrying in\s+(\d+)\s*s$/i;
+  const RE_MODEL_UNAVAIL_RETRY_ATT = /^Model unavailable,\s*retrying\s*\(attempt\s+(\d+)\/(\d+)\)$/i;
+  const RE_MODEL_UNAVAIL_RETRY_BARE = /^Model unavailable,\s*retrying(?:\.\.\.|…)?$/i;
+  const RE_RETRY_TRANSCRIPTION = /^Retrying transcription\s*\(attempt\s+(\d+)\)(?:\.\.\.|…)?$/i;
   const RE_WINDOW_LIMIT = /^(\d+)([smhd])\s+limit$/i;
   const RE_QUOTA_RESETS = /^(?:(Daily limit|Weekly limit|\d+[smhd]\s+limit),\s*)?[Rr]esets in\s+(.+)$/;
   const RE_MODELS_IN_GROUP = /^Models within this group:\s*(.+)$/;
@@ -265,6 +270,11 @@
     if (s.includes('(Today ')) return raw.replace(RE_TODAY_TIME, '（今天 $1）');
     if (s.includes('(Yesterday ')) return raw.replace(RE_YESTERDAY_TIME, '（昨天 $1）');
     if (RE_TRAJECTORY_ID.test(s)) return raw.replace(RE_TRAJECTORY_ID, '轨迹 ID：$1');
+    if (RE_MODEL_UNAVAIL_RETRY_FULL.test(s)) return raw.replace(RE_MODEL_UNAVAIL_RETRY_FULL, '模型不可用，$1 秒后重试（第 $2/$3 次尝试）');
+    if (RE_MODEL_UNAVAIL_RETRY_SEC.test(s)) return raw.replace(RE_MODEL_UNAVAIL_RETRY_SEC, '模型不可用，$1 秒后重试');
+    if (RE_MODEL_UNAVAIL_RETRY_ATT.test(s)) return raw.replace(RE_MODEL_UNAVAIL_RETRY_ATT, '模型不可用，正在重试（第 $1/$2 次尝试）');
+    if (RE_MODEL_UNAVAIL_RETRY_BARE.test(s)) return raw.replace(RE_MODEL_UNAVAIL_RETRY_BARE, '模型不可用，正在重试');
+    if (RE_RETRY_TRANSCRIPTION.test(s)) return raw.replace(RE_RETRY_TRANSCRIPTION, '正在重试转录（第 $1 次尝试）…');
     return null;
   }
 
@@ -3935,3 +3945,187 @@
   }
 })(typeof ctx !== 'undefined' ? ctx : undefined);
 /* __AG_PLUGIN_SIDEBAR_ENHANCE_END__ */
+
+/* __AG_NATIVE_ZH_CATALOG_BRIDGE_START__ */
+/**
+ * Antigravity 2.42.0+ Native `/i18n/zh-CN.json` Bridge (Zero-ASAR)
+ * - Hooks `window.chrome.i18n.getMessage` to serve Google's built-in 7,000+ localized Chinese strings
+ *   (including dynamic parameterized messages like `Model unavailable, retrying in Xs (attempt N/M)`).
+ * - Respects the `[ EN | 中文 ]` toggle (`html[data-ag-lang="en"]` falls back cleanly to original EN).
+ * - Also patches any already-rendered retry status text nodes inside `[data-testid="autoscroll-viewport"]`
+ *   (never touches code/pre/markdown/user messages).
+ */
+(() => {
+  'use strict';
+
+  const RE_HAS_CJK = /[\u4e00-\u9fa5]/;
+  const RE_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+  const RE_RETRY_FULL = /^Model unavailable,\s*retrying in\s+(\d+)\s*s\s*\(attempt\s+(\d+)\/(\d+)\)$/i;
+  const RE_RETRY_SEC = /^Model unavailable,\s*retrying in\s+(\d+)\s*s$/i;
+  const RE_RETRY_ATT = /^Model unavailable,\s*retrying\s*\(attempt\s+(\d+)\/(\d+)\)$/i;
+  const RE_RETRY_BARE = /^Model unavailable,\s*retrying(?:\.\.\.|…)?$/i;
+  const RE_TRANS_RETRY = /^Retrying transcription\s*\(attempt\s+(\d+)\)(?:\.\.\.|…)?$/i;
+
+  function isZhModeActive() {
+    try {
+      const lang = String(document.documentElement?.getAttribute?.('data-ag-lang') || '').trim().toLowerCase();
+      if (lang === 'en' || lang.startsWith('en-')) return false;
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  function formatChromeI18nMessage(entry, subs, opts) {
+    if (!entry || typeof entry.message !== 'string') return '';
+    const msg = opts && opts.escapeLt ? entry.message.replace(/</g, '&lt;') : entry.message;
+    if (!msg.includes('$')) return msg;
+    const arr = Array.isArray(subs) ? subs : subs !== undefined && subs !== null ? [subs] : [];
+    const strOf = (v) => (v === undefined || v === null ? '' : String(v));
+    const map = Object.create(null);
+    if (entry.placeholders && typeof entry.placeholders === 'object') {
+      for (const [k, v] of Object.entries(entry.placeholders)) {
+        const content = v && typeof v.content === 'string' ? v.content : '';
+        map[k.toLowerCase()] = content.replace(/\$(\$|(\d+))/g, (_, whole, idx) => {
+          if (whole === '$') return '$';
+          const i = Number(idx) - 1;
+          return i >= 0 && i < arr.length ? strOf(arr[i]) : '';
+        });
+      }
+    }
+    const keys = Object.keys(map).filter(Boolean).sort((a, b) => b.length - a.length);
+    if (!keys.length) {
+      return msg.replace(/\$(\$|(\d+))/g, (_, whole, idx) => {
+        if (whole === '$') return '$';
+        const i = Number(idx) - 1;
+        return i >= 0 && i < arr.length ? strOf(arr[i]) : '';
+      });
+    }
+    const re = new RegExp(`\\$(?:\\$|(${keys.map((k) => k.replace(RE_ESCAPE_RE, '\\$&')).join('|')})\\$|(\\d+))`, 'gi');
+    return msg.replace(re, (m, name, idx) => {
+      if (m === '$$') return '$';
+      if (name) {
+        const lk = name.toLowerCase();
+        return lk in map ? map[lk] : m;
+      }
+      if (idx) {
+        const i = Number(idx) - 1;
+        return i >= 0 && i < arr.length ? strOf(arr[i]) : '';
+      }
+      return m;
+    });
+  }
+
+  function installChromeI18nHook() {
+    const ch = window.chrome;
+    if (!ch || !ch.i18n || typeof ch.i18n.getMessage !== 'function') return false;
+    if (!window.__ag_orig_chrome_get_message) {
+      window.__ag_orig_chrome_get_message = ch.i18n.getMessage.bind(ch.i18n);
+    }
+    const origGet = window.__ag_orig_chrome_get_message;
+    if (!ch.i18n.__ag_zh_hooked_v1) {
+      const wrapped = function (id, subs, opts) {
+        if (isZhModeActive()) {
+          const cat = window.__ag_native_zh_catalog;
+          const entry = cat && cat[id];
+          if (entry && typeof entry.message === 'string' && RE_HAS_CJK.test(entry.message)) {
+            return formatChromeI18nMessage(entry, subs, opts);
+          }
+        }
+        return origGet(id, subs, opts);
+      };
+      try {
+        ch.i18n.getMessage = wrapped;
+        ch.i18n.__ag_zh_hooked_v1 = true;
+      } catch {}
+    }
+    return true;
+  }
+
+  function translateRetryTextNode(node) {
+    if (!node || node.nodeType !== 3 || !isZhModeActive()) return;
+    const p = node.parentElement;
+    if (!p || !p.closest) return;
+    if (p.closest('code, pre, kbd, samp, textarea, input, [contenteditable="true"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .xterm')) {
+      return;
+    }
+    const raw = node.nodeValue;
+    if (!raw || raw.length > 140 || !/unavailable|retrying/i.test(raw)) return;
+    const s = raw.trim();
+    let next = null;
+    if (RE_RETRY_FULL.test(s)) next = raw.replace(RE_RETRY_FULL, '模型不可用，$1 秒后重试（第 $2/$3 次尝试）');
+    else if (RE_RETRY_SEC.test(s)) next = raw.replace(RE_RETRY_SEC, '模型不可用，$1 秒后重试');
+    else if (RE_RETRY_ATT.test(s)) next = raw.replace(RE_RETRY_ATT, '模型不可用，正在重试（第 $1/$2 次尝试）');
+    else if (RE_RETRY_BARE.test(s)) next = raw.replace(RE_RETRY_BARE, '模型不可用，正在重试');
+    else if (RE_TRANS_RETRY.test(s)) next = raw.replace(RE_TRANS_RETRY, '正在重试转录（第 $1 次尝试）…');
+    if (next && next !== raw) node.nodeValue = next;
+  }
+
+  function sweepRetryBanners(root) {
+    if (!root || !isZhModeActive()) return;
+    if (root.nodeType === 3) {
+      translateRetryTextNode(root);
+      return;
+    }
+    if (root.nodeType !== 1) return;
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) translateRetryTextNode(n);
+  }
+
+  async function loadNativeZhCatalog() {
+    if (window.__ag_native_zh_catalog) {
+      installChromeI18nHook();
+      return;
+    }
+    if (window.__ag_native_zh_loading) return;
+    window.__ag_native_zh_loading = true;
+    try {
+      const origin = window.location?.origin || '';
+      if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) return;
+      const res = await fetch(`${origin}/i18n/zh-CN.json`, { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        window.__ag_native_zh_catalog = data;
+        installChromeI18nHook();
+      }
+    } catch {} finally {
+      window.__ag_native_zh_loading = false;
+    }
+  }
+
+  if (window.__ag_retry_banner_obs) {
+    try { window.__ag_retry_banner_obs.disconnect(); } catch {}
+    window.__ag_retry_banner_obs = null;
+  }
+  window.__ag_retry_banner_obs = new MutationObserver((muts) => {
+    if (!isZhModeActive()) return;
+    for (let i = 0; i < muts.length; i++) {
+      const m = muts[i];
+      if (m.type === 'characterData') {
+        translateRetryTextNode(m.target);
+      } else if (m.type === 'childList' && m.addedNodes.length) {
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          sweepRetryBanners(m.addedNodes[j]);
+        }
+      }
+    }
+  });
+
+  installChromeI18nHook();
+  loadNativeZhCatalog();
+  if (document.body) {
+    sweepRetryBanners(document.body);
+    window.__ag_retry_banner_obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
+  if (Array.isArray(window.__ag_cleanup_fns)) {
+    window.__ag_cleanup_fns.push(() => {
+      if (window.__ag_retry_banner_obs) {
+        try { window.__ag_retry_banner_obs.disconnect(); } catch {}
+        window.__ag_retry_banner_obs = null;
+      }
+    });
+  }
+})();
+/* __AG_NATIVE_ZH_CATALOG_BRIDGE_END__ */
