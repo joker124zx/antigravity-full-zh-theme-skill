@@ -907,6 +907,49 @@
     return false;
   }
 
+  function clearQueuedCompact() {
+    window.__ag_compact_queued = false;
+    window.__ag_compact_queued_path = null;
+    if (window.__ag_compact_queue_timer) {
+      clearInterval(window.__ag_compact_queue_timer);
+      window.__ag_compact_queue_timer = null;
+    }
+  }
+
+  function queueCompactWhenIdle() {
+    window.__ag_compact_queued = true;
+    window.__ag_compact_queued_path = window.location.pathname;
+    if (window.__ag_compact_queue_timer) {
+      clearInterval(window.__ag_compact_queue_timer);
+    }
+    window.__ag_compact_queue_timer = setInterval(() => {
+      if (!window.__ag_compact_queued) {
+        clearQueuedCompact();
+        return;
+      }
+      if (window.location.pathname !== window.__ag_compact_queued_path) {
+        clearQueuedCompact();
+        return;
+      }
+      if (isAgentBusy() || window.__ag_compact_in_flight) return;
+      clearQueuedCompact();
+      const editorNow = getComposerEditor();
+      if (!editorNow) {
+        showCompactToast('⚠️ 未找到聊天输入框，已取消排队压缩', true);
+        return;
+      }
+      if (getEditorText(editorNow).length > 0) {
+        showCompactToast('⚠️ 输入框已有草稿，已取消排队压缩以免覆盖内容', true);
+        return;
+      }
+      setTimeout(() => {
+        if (!isAgentBusy() && !window.__ag_compact_in_flight) {
+          executeSlashCompact(true);
+        }
+      }, 250);
+    }, 600);
+  }
+
   function executeSlashCompact(isManual = false) {
     if (window.__ag_compact_in_flight) return false;
     const box = document.getElementById('antigravity.agentSidePanelInputBox');
@@ -916,9 +959,22 @@
       return false;
     }
     if (isAgentBusy()) {
-      if (isManual) showCompactToast('⏳ Agent 正在运行中，请等待当前回答结束后再压缩', true);
+      if (isManual) {
+        if (window.__ag_compact_queued) {
+          clearQueuedCompact();
+          showCompactToast('已取消排队压缩', false);
+        } else {
+          queueCompactWhenIdle();
+          showCompactToast('⏳ 当前回答仍在运行，已排队：结束后自动执行 /compact（再点可取消）', false);
+        }
+        const cardNow = document.getElementById('ag-ctx-popover-card');
+        if (cardNow && cardNow.getAttribute('data-visible') === '1' && typeof renderPopoverContent === 'function') {
+          renderPopoverContent(cardNow, window.__ag_last_rich_metrics);
+        }
+      }
       return false;
     }
+    if (window.__ag_compact_queued) clearQueuedCompact();
     const existingText = getEditorText(editor);
     if (!isManual && existingText.length > 0) {
       return false;
@@ -983,18 +1039,22 @@
         return false;
       }
       const lex = ctrl?.lexicalRef?.current;
+      const doneUnlock = () => setTimeout(releaseLock, 250);
       if (ctrl && typeof ctrl.handleSubmit === 'function' && lex) {
         ctrl.handleSubmit(lex);
+        doneUnlock();
         return true;
       }
       const sendBtn = box.querySelector('[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="发送"]');
       if (sendBtn && !sendBtn.disabled) {
         sendBtn.click();
+        doneUnlock();
         return true;
       }
       editor.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true })
       );
+      doneUnlock();
       return true;
     }
 
@@ -1297,7 +1357,8 @@
           cycleWindowLimit();
         } else if (t.closest('[data-ag-act="run-compact"]')) {
           e.stopPropagation();
-          hidePopoverNow();
+          const wasBusy = isAgentBusy();
+          if (!wasBusy) hidePopoverNow();
           executeSlashCompact(true);
         } else if (t.closest('[data-ag-act="toggle-auto"]')) {
           e.stopPropagation();
@@ -1513,7 +1574,7 @@
       </div>
       ${quotaHtml}
       <div class="ag-ctx-actions">
-        <span class="ag-ctx-act-btn" data-ag-act="run-compact" title="立即执行原生 /compact 压缩当前对话">⚡ 立即压缩 (/compact)</span>
+        <span class="ag-ctx-act-btn" data-ag-act="run-compact" data-queued="${window.__ag_compact_queued ? '1' : '0'}" title="${window.__ag_compact_queued ? '点击取消排队压缩' : isAgentBusy() ? '当前回答仍在运行，点击排队在结束后自动执行 /compact' : '立即执行原生 /compact 压缩当前对话'}">${window.__ag_compact_queued ? '✓ 已排队 · 点击取消' : isAgentBusy() ? '⏳ 运行中 · 点击排队压缩' : '⚡ 立即压缩 (/compact)'}</span>
         <span class="ag-ctx-auto-toggle" data-ag-act="toggle-auto" data-on="${enabled ? '1' : '0'}" title="达到 ${threshold}% 时空闲自动执行 /compact">${enabled ? `● ${threshold}%自动:开` : '○ 自动:关'}</span>
       </div>
     `;
