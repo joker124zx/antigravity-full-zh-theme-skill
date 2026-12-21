@@ -1003,7 +1003,7 @@
   window.__ag_trigger_compact = () => executeSlashCompact(true);
 
   const CTX_WINDOW_LIMIT_KEY = 'ag-ctx-window-limit';
-  const CTX_LIMIT_PRESETS = [512000, 1000000, 256000];
+  const CTX_LIMIT_PRESETS = [1000000, 512000, 256000];
   const avgTpsTracker = window.__ag_avg_tps_map || (window.__ag_avg_tps_map = new Map());
 
   // 清理热重载旧节点
@@ -1015,10 +1015,10 @@
   function getCustomWindowLimit(modelLabel = '') {
     if (/GPT-OSS/i.test(modelLabel)) return 128000;
     try {
-      const saved = parseInt(localStorage.getItem(CTX_WINDOW_LIMIT_KEY) || '512000', 10);
+      const saved = parseInt(localStorage.getItem(CTX_WINDOW_LIMIT_KEY) || '1000000', 10);
       if (CTX_LIMIT_PRESETS.includes(saved)) return saved;
     } catch (e) {}
-    return 512000;
+    return 1000000;
   }
 
   function cycleWindowLimit() {
