@@ -4,7 +4,7 @@
   "preset": "absolutely",
   "darkPreset": "onyx",
   "installedLocale": "zh-CN",
-  "contextLimit": 512000,
+  "contextLimit": 1000000,
   "metricsMode": "full",
   "modules": {
     "i18n": true,

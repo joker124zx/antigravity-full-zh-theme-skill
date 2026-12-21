@@ -407,17 +407,18 @@
   function flushDynChromeNodes() {
     dynRafPending = false;
     if (dynDirtyNodes.size === 0) return;
-    const batch = Array.from(dynDirtyNodes);
+    const batchSet = new Set(dynDirtyNodes);
+    const batch = Array.from(batchSet);
     dynDirtyNodes.clear();
 
     for (let i = 0; i < batch.length; i++) {
       const node = batch[i];
       if (!node || !node.isConnected) continue;
-      // 跳过已被同批次祖先元素覆盖的子节点
+      // 跳过已被同批次祖先元素覆盖的子节点（O(1) Set 查找，避免大批量变更时 O(N²) 假死）
       if (node.nodeType === 1 || node.nodeType === 3) {
         let covered = false;
         for (let p = node.parentNode; p && p !== document.body; p = p.parentNode) {
-          if (batch.includes(p)) {
+          if (batchSet.has(p)) {
             covered = true;
             break;
           }
@@ -1488,7 +1489,7 @@
         <div class="ag-ctx-hero-rows">
           <div class="ag-ctx-row"><span class="ag-ctx-lbl">已用 Token</span><span class="ag-ctx-val">${formatTokCompactUpper(m.usedTokens)}</span></div>
           <div class="ag-ctx-row"><span class="ag-ctx-lbl">剩余可用</span><span class="ag-ctx-val">${formatTokCompactUpper(m.remainTokens)}</span></div>
-          <div class="ag-ctx-row"><span class="ag-ctx-lbl">窗口上限</span><span class="ag-ctx-val ag-ctx-limit-click" data-ag-act="cycle-limit" title="点击切换窗口上限基准 (512K / 1M / 256K)">${formatLimitLabel(m.windowLimit)}</span></div>
+          <div class="ag-ctx-row"><span class="ag-ctx-lbl">显示基准</span><span class="ag-ctx-val ag-ctx-limit-click" data-ag-act="cycle-limit" title="前端显示与自动压缩基准（非后端真实扩容），点击切换 1M / 512K / 256K">${formatLimitLabel(m.windowLimit)}</span></div>
         </div>
       </div>
       <div class="ag-ctx-comp-drawer" data-open="${compDrawerOpen ? '1' : '0'}">
@@ -1890,13 +1891,30 @@
       window.__ag_appearance_ext_obs.disconnect();
     } catch (e) {}
   }
-  window.__ag_appearance_ext_obs = new MutationObserver(() => {
-    if (document.querySelector('[data-ag-lang-row="1"]:not([data-ag-ext-checked="1"])')) {
-      document.querySelectorAll('[data-ag-lang-row="1"]').forEach((el) => el.setAttribute('data-ag-ext-checked', '1'));
-      mountAppearanceExtraRows();
-    } else if (document.querySelector('[data-ag-lang-row="1"]') && !document.querySelector('[data-ag-font-pref-row="1"]')) {
-      mountAppearanceExtraRows();
+  let appearanceExtTimer = null;
+  window.__ag_appearance_ext_obs = new MutationObserver((muts) => {
+    if (appearanceExtTimer) return;
+    let mayHaveSettings = false;
+    for (let i = 0; i < muts.length; i++) {
+      const m = muts[i];
+      if (!m.addedNodes || !m.addedNodes.length) continue;
+      const t = m.target && m.target.nodeType === 1 ? m.target : null;
+      if (t && t.closest && t.closest('[data-testid="autoscroll-viewport"], .monaco-editor, .xterm, pre, code')) {
+        continue;
+      }
+      mayHaveSettings = true;
+      break;
     }
+    if (!mayHaveSettings) return;
+    appearanceExtTimer = setTimeout(() => {
+      appearanceExtTimer = null;
+      if (document.querySelector('[data-ag-lang-row="1"]:not([data-ag-ext-checked="1"])')) {
+        document.querySelectorAll('[data-ag-lang-row="1"]').forEach((el) => el.setAttribute('data-ag-ext-checked', '1'));
+        mountAppearanceExtraRows();
+      } else if (document.querySelector('[data-ag-lang-row="1"]') && !document.querySelector('[data-ag-font-pref-row="1"]')) {
+        mountAppearanceExtraRows();
+      }
+    }, 180);
   });
   if (document.body) {
     window.__ag_appearance_ext_obs.observe(document.body, { childList: true, subtree: true });
@@ -1913,10 +1931,12 @@
     const pres = viewport.querySelectorAll('pre:not([data-ag-fold-ready])');
     for (let i = 0; i < pres.length; i++) {
       const pre = pres[i];
-      if (pre.scrollHeight < 480) continue;
+      const txt = pre.textContent || '';
+      if (txt.length < 400) continue;
+      const lineCount = txt.split('\n').length;
+      if (lineCount < 26) continue;
       pre.setAttribute('data-ag-fold-ready', '1');
       pre.classList.add('ag-code-collapsible');
-      const lineCount = (pre.textContent || '').split('\n').length;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'ag-code-fold-btn';
@@ -1933,8 +1953,8 @@
     }
   }
   if (window.__ag_code_fold_timer) clearInterval(window.__ag_code_fold_timer);
-  window.__ag_code_fold_timer = setInterval(enhanceLongCodeBlocks, 2500);
-  setTimeout(enhanceLongCodeBlocks, 800);
+  window.__ag_code_fold_timer = setInterval(enhanceLongCodeBlocks, 4500);
+  setTimeout(enhanceLongCodeBlocks, 1200);
 })();
 
 /* __AG_PLUGIN_SIDEBAR_ENHANCE_START__ */
@@ -4099,17 +4119,54 @@
     try { window.__ag_retry_banner_obs.disconnect(); } catch {}
     window.__ag_retry_banner_obs = null;
   }
+  const retryQueue = new Set();
+  let retryRaf = 0;
+  function flushRetryQueue() {
+    retryRaf = 0;
+    if (!retryQueue.size || !isZhModeActive()) {
+      retryQueue.clear();
+      return;
+    }
+    const items = Array.from(retryQueue);
+    retryQueue.clear();
+    for (let i = 0; i < items.length; i++) {
+      const n = items[i];
+      if (!n || !n.isConnected) continue;
+      if (n.nodeType === 3) {
+        translateRetryTextNode(n);
+      } else if (n.nodeType === 1) {
+        const txt = n.textContent || '';
+        if (txt.length > 0 && txt.length <= 160 && /unavailable|retrying/i.test(txt)) {
+          sweepRetryBanners(n);
+        }
+      }
+    }
+  }
   window.__ag_retry_banner_obs = new MutationObserver((muts) => {
     if (!isZhModeActive()) return;
     for (let i = 0; i < muts.length; i++) {
       const m = muts[i];
       if (m.type === 'characterData') {
-        translateRetryTextNode(m.target);
+        const t = m.target;
+        const p = t && t.parentElement;
+        if (p && p.closest && p.closest('code, pre, [contenteditable="true"], [data-markdown-root], .monaco-editor, .xterm')) continue;
+        const val = t && t.nodeValue;
+        if (val && val.length <= 140 && /unavailable|retrying/i.test(val)) retryQueue.add(t);
       } else if (m.type === 'childList' && m.addedNodes.length) {
+        const targetEl = m.target && m.target.nodeType === 1 ? m.target : null;
+        if (targetEl && targetEl.closest && targetEl.closest('code, pre, [contenteditable="true"], [data-markdown-root], .monaco-editor, .xterm')) continue;
         for (let j = 0; j < m.addedNodes.length; j++) {
-          sweepRetryBanners(m.addedNodes[j]);
+          const n = m.addedNodes[j];
+          if (!n || (n.nodeType !== 1 && n.nodeType !== 3)) continue;
+          const val = n.nodeType === 3 ? n.nodeValue : n.textContent;
+          if (val && val.length > 0 && val.length <= 160 && /unavailable|retrying/i.test(val)) {
+            retryQueue.add(n);
+          }
         }
       }
+    }
+    if (retryQueue.size && !retryRaf) {
+      retryRaf = requestAnimationFrame(flushRetryQueue);
     }
   });
 
