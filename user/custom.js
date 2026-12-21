@@ -1004,7 +1004,7 @@
   window.__ag_trigger_compact = () => executeSlashCompact(true);
 
   const CTX_WINDOW_LIMIT_KEY = 'ag-ctx-window-limit';
-  const CTX_LIMIT_PRESETS = [1000000, 512000, 256000];
+  const CTX_LIMIT_PRESETS = [512000, 1000000, 256000];
   const avgTpsTracker = window.__ag_avg_tps_map || (window.__ag_avg_tps_map = new Map());
 
   // 清理热重载旧节点
@@ -1016,10 +1016,10 @@
   function getCustomWindowLimit(modelLabel = '') {
     if (/GPT-OSS/i.test(modelLabel)) return 128000;
     try {
-      const saved = parseInt(localStorage.getItem(CTX_WINDOW_LIMIT_KEY) || '1000000', 10);
+      const saved = parseInt(localStorage.getItem(CTX_WINDOW_LIMIT_KEY) || '512000', 10);
       if (CTX_LIMIT_PRESETS.includes(saved)) return saved;
     } catch (e) {}
-    return 1000000;
+    return 512000;
   }
 
   function cycleWindowLimit() {
@@ -1489,7 +1489,7 @@
         <div class="ag-ctx-hero-rows">
           <div class="ag-ctx-row"><span class="ag-ctx-lbl">已用 Token</span><span class="ag-ctx-val">${formatTokCompactUpper(m.usedTokens)}</span></div>
           <div class="ag-ctx-row"><span class="ag-ctx-lbl">剩余可用</span><span class="ag-ctx-val">${formatTokCompactUpper(m.remainTokens)}</span></div>
-          <div class="ag-ctx-row"><span class="ag-ctx-lbl">显示基准</span><span class="ag-ctx-val ag-ctx-limit-click" data-ag-act="cycle-limit" title="前端显示与自动压缩基准（非后端真实扩容），点击切换 1M / 512K / 256K">${formatLimitLabel(m.windowLimit)}</span></div>
+          <div class="ag-ctx-row"><span class="ag-ctx-lbl">窗口上限</span><span class="ag-ctx-val ag-ctx-limit-click" data-ag-act="cycle-limit" title="默认对齐后端真实上限 512K（自动压缩 85%≈435K 提前触发），点击可切换 512K / 1M / 256K">${formatLimitLabel(m.windowLimit)}</span></div>
         </div>
       </div>
       <div class="ag-ctx-comp-drawer" data-open="${compDrawerOpen ? '1' : '0'}">
