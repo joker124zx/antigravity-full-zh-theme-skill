@@ -4259,37 +4259,36 @@
     window.__ag_done_badge_timer = null;
   }
 
-  const BADGE_PREFIX = '🔴 [已完成] ';
-  let unreadDone = false;
+  const PREFIX_RE = /^🔴\s*\[\d+个已完成\]\s*|^🔴\s*\[已完成\]\s*/;
+  const unreadSet = window.__ag_unread_done_cids instanceof Set
+    ? window.__ag_unread_done_cids
+    : (window.__ag_unread_done_cids = new Set());
   let wasRunning = false;
+  let lastRenderedCount = -1;
   let origTitle = null;
   let origFaviconHref = null;
-  let redFaviconHref = null;
 
-  function buildRedDotFavicon(baseHref) {
-    if (!baseHref) {
-      return "data:image/svg+xml," + encodeURIComponent(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" +
-        "<rect width='64' height='64' rx='16' fill='%2318181B'/>" +
-        "<circle cx='48' cy='16' r='13' fill='%23EF4444' stroke='%23FFFFFF' stroke-width='4'/>" +
-        "</svg>"
-      );
-    }
-    if (baseHref.startsWith('data:image/svg+xml,')) {
+  function getActiveCid() {
+    const m = window.location.pathname.match(/\/c\/([0-9a-f-]{36})/i);
+    return m ? m[1].toLowerCase() : '__current__';
+  }
+
+  function buildNumberedFavicon(baseHref, count) {
+    const label = count >= 10 ? '9+' : String(count);
+    const fs = label.length > 1 ? 26 : 32;
+    const dot = "<circle cx='78' cy='22' r='22' fill='#EF4444'/>" +
+      "<text x='78' y='24' fill='#FFFFFF' font-family='Segoe UI,Arial,sans-serif' font-size='" + fs + "' font-weight='700' text-anchor='middle' dominant-baseline='central'>" + label + "</text>";
+    if (baseHref && baseHref.startsWith('data:image/svg+xml,')) {
       try {
         const rawSvg = decodeURIComponent(baseHref.slice('data:image/svg+xml,'.length));
         if (rawSvg.includes('</svg>')) {
-          const dot = "<circle cx='80' cy='20' r='18' fill='#EF4444' stroke='#FFFFFF' stroke-width='6'/>";
-          const nextSvg = rawSvg.replace('</svg>', dot + '</svg>');
-          return 'data:image/svg+xml,' + encodeURIComponent(nextSvg);
+          return 'data:image/svg+xml,' + encodeURIComponent(rawSvg.replace('</svg>', dot + '</svg>'));
         }
       } catch (e) {}
     }
-    return "data:image/svg+xml," + encodeURIComponent(
-      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" +
-      "<rect width='64' height='64' rx='16' fill='%2318181B'/>" +
-      "<circle cx='48' cy='16' r='13' fill='%23EF4444' stroke='%23FFFFFF' stroke-width='4'/>" +
-      "</svg>"
+    return 'data:image/svg+xml,' + encodeURIComponent(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>" +
+      "<rect width='100' height='100' rx='22' fill='#18181B'/>" + dot + "</svg>"
     );
   }
 
@@ -4322,71 +4321,74 @@
     }
   }
 
-  function clearDoneBadge() {
-    if (!unreadDone) return;
-    unreadDone = false;
-    try { if (typeof window.__agTaskbarAlert === 'function') window.__agTaskbarAlert('clear'); } catch (e) {}
-    try {
-      if (typeof navigator.clearAppBadge === 'function') {
-        Promise.resolve(navigator.clearAppBadge()).catch(() => {});
-      }
-    } catch (e) {}
-    try {
-      if (document.title.startsWith(BADGE_PREFIX)) {
-        document.title = document.title.slice(BADGE_PREFIX.length);
-      } else if (origTitle) {
-        document.title = origTitle;
-      }
-    } catch (e) {}
-    origTitle = null;
-    try {
-      const link = getFaviconLink();
-      if (link && origFaviconHref) {
-        link.setAttribute('href', origFaviconHref);
-      }
-    } catch (e) {}
-  }
+  function syncBadgeVisual() {
+    const count = unreadSet.size;
+    if (count === lastRenderedCount) return;
+    lastRenderedCount = count;
 
-  function showDoneBadge() {
-    if (unreadDone) return;
-    unreadDone = true;
-    try { if (typeof window.__agTaskbarAlert === 'function') window.__agTaskbarAlert('show'); } catch (e) {}
-    // Using native Windows pure red dot overlay icon via __agTaskbarAlert (no small "1" badge)
     try {
-      const curTitle = document.title || 'Antigravity';
-      if (!curTitle.startsWith(BADGE_PREFIX)) {
-        origTitle = curTitle;
-        document.title = BADGE_PREFIX + curTitle;
+      if (typeof window.__agTaskbarAlert === 'function') {
+        window.__agTaskbarAlert(String(count));
       }
+    } catch (e) {}
+
+    if (count <= 0) {
+      try {
+        const curTitle = document.title || '';
+        if (PREFIX_RE.test(curTitle)) {
+          document.title = curTitle.replace(PREFIX_RE, '');
+        } else if (origTitle) {
+          document.title = origTitle;
+        }
+      } catch (e) {}
+      origTitle = null;
+      try {
+        const link = getFaviconLink();
+        if (link && origFaviconHref) {
+          link.setAttribute('href', origFaviconHref);
+        }
+      } catch (e) {}
+      return;
+    }
+
+    const prefix = '🔴 [' + count + '个已完成] ';
+    try {
+      const curTitle = (document.title || 'Antigravity').replace(PREFIX_RE, '');
+      if (!origTitle) origTitle = curTitle;
+      document.title = prefix + curTitle;
     } catch (e) {}
     try {
       const link = getFaviconLink();
       if (link) {
-        const curHref = link.getAttribute('href') || '';
-        if (!origFaviconHref || curHref !== redFaviconHref) {
-          origFaviconHref = curHref;
-          redFaviconHref = buildRedDotFavicon(curHref);
-        }
-        link.setAttribute('href', redFaviconHref);
+        if (!origFaviconHref) origFaviconHref = link.getAttribute('href') || '';
+        link.setAttribute('href', buildNumberedFavicon(origFaviconHref, count));
       }
     } catch (e) {}
   }
 
-  function onFocusOrVisible() {
+  function markCurrentAsReadIfViewing() {
+    if (unreadSet.size === 0) return;
     if (!document.hidden && document.hasFocus()) {
-      clearDoneBadge();
+      const cid = getActiveCid();
+      if (unreadSet.delete(cid)) {
+        syncBadgeVisual();
+      }
     }
   }
 
-  window.addEventListener('focus', onFocusOrVisible);
-  document.addEventListener('visibilitychange', onFocusOrVisible);
+  window.addEventListener('focus', markCurrentAsReadIfViewing);
+  document.addEventListener('visibilitychange', markCurrentAsReadIfViewing);
 
   window.__ag_done_badge_timer = setInterval(() => {
     const running = getRunningState();
+    const cid = getActiveCid();
     if (wasRunning && !running) {
       if (document.hidden || !document.hasFocus()) {
-        showDoneBadge();
+        unreadSet.add(cid);
+        syncBadgeVisual();
       }
+    } else {
+      markCurrentAsReadIfViewing();
     }
     wasRunning = running;
   }, 1000);
@@ -4397,9 +4399,8 @@
         clearInterval(window.__ag_done_badge_timer);
         window.__ag_done_badge_timer = null;
       }
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-      clearDoneBadge();
+      window.removeEventListener('focus', markCurrentAsReadIfViewing);
+      document.removeEventListener('visibilitychange', markCurrentAsReadIfViewing);
     });
   }
 })();
