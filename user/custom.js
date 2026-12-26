@@ -1360,6 +1360,15 @@
           const wasBusy = isAgentBusy();
           if (!wasBusy) hidePopoverNow();
           executeSlashCompact(true);
+        } else if (t.closest('[data-ag-act="copy-handoff"]')) {
+          e.stopPropagation();
+          if (typeof window.__ag_copy_handoff === 'function') window.__ag_copy_handoff();
+        } else if (t.closest('[data-ag-act="toggle-perf"]')) {
+          e.stopPropagation();
+          if (typeof window.__ag_toggle_perf_mode === 'function') {
+            window.__ag_toggle_perf_mode();
+            renderPopoverContent(card, window.__ag_last_rich_metrics);
+          }
         } else if (t.closest('[data-ag-act="toggle-auto"]')) {
           e.stopPropagation();
           const next = !isAutoCompactEnabled();
@@ -4322,6 +4331,7 @@
   function clearDoneBadge() {
     if (!unreadDone) return;
     unreadDone = false;
+    try { if (typeof window.__agTaskbarAlert === 'function') window.__agTaskbarAlert('clear'); } catch (e) {}
     try {
       if (typeof navigator.clearAppBadge === 'function') {
         Promise.resolve(navigator.clearAppBadge()).catch(() => {});
@@ -4346,6 +4356,7 @@
   function showDoneBadge() {
     if (unreadDone) return;
     unreadDone = true;
+    try { if (typeof window.__agTaskbarAlert === 'function') window.__agTaskbarAlert('show'); } catch (e) {}
     try {
       if (typeof navigator.setAppBadge === 'function') {
         Promise.resolve(navigator.setAppBadge(1)).catch(() => {});
@@ -4403,3 +4414,95 @@
   }
 })();
 /* __AG_DONE_BADGE_END__ */
+
+/* __AG_PERF_HANDOFF_START__ */
+(() => {
+  'use strict';
+  const PERF_KEY = 'ag-perf-mode';
+
+  function applyPerfMode(on) {
+    if (on) {
+      document.documentElement.setAttribute('data-ag-perf-mode', '1');
+    } else {
+      document.documentElement.removeAttribute('data-ag-perf-mode');
+    }
+  }
+
+  try {
+    applyPerfMode(localStorage.getItem(PERF_KEY) === '1');
+  } catch (e) {}
+
+  window.__ag_toggle_perf_mode = function () {
+    const next = document.documentElement.getAttribute('data-ag-perf-mode') !== '1';
+    applyPerfMode(next);
+    try { localStorage.setItem(PERF_KEY, next ? '1' : '0'); } catch (e) {}
+    showCompactToast(
+      next ? '⚡ 已开启纯性能模式（关闭毛玻璃/大阴影，保留颜色与字体）' : '已退出纯性能模式，恢复完整视觉效果',
+      false
+    );
+    return next;
+  };
+
+  function collectKeyPaths(text) {
+    const set = new Set();
+    const re = /(?:[A-Za-z]:\\[^\s"'`()<>]+|file:\/\/\/[^\s"'`()<>]+)/g;
+    let m;
+    while ((m = re.exec(text)) && set.size < 12) {
+      const cleaned = m[0].replace(/[.,;:)\]]+$/, '');
+      if (cleaned.length > 6 && cleaned.length < 180) set.add(cleaned);
+    }
+    return Array.from(set);
+  }
+
+  window.__ag_copy_handoff = async function () {
+    try {
+      const rawTitle = (document.title || '当前对话').replace(/^🔴\s*\[已完成\]\s*/, '').trim();
+      const cidMatch = window.location.pathname.match(/\/c\/([^/?#]+)/);
+      const cid = cidMatch ? cidMatch[1] : '';
+      const mainRoot = document.querySelector('main') || document.body;
+
+      // Gather recent readable text blocks (avoid huge tool outputs)
+      const nodes = Array.from(mainRoot.querySelectorAll('[data-markdown-root], [data-testid*="user-message"], [data-testid*="assistant-message"], .prose'));
+      const snippets = [];
+      let allTextForPaths = '';
+      const slice = nodes.slice(-10);
+      for (const el of slice) {
+        const txt = (el.innerText || el.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+        if (!txt || txt.length < 6) continue;
+        allTextForPaths += '\n' + txt;
+        const shortTxt = txt.length > 420 ? txt.slice(0, 420) + ' ...（已截断）' : txt;
+        snippets.push('- ' + shortTxt.replace(/\n/g, '\n  '));
+      }
+
+      const paths = collectKeyPaths(allTextForPaths);
+      const lines = [
+        '## 对话交接摘要（请接着以下进度继续）',
+        `- 原会话：${rawTitle}`,
+        cid ? `- 会话 ID：\`${cid}\`` : '',
+        paths.length ? '\n### 涉及的关键路径\n' + paths.map((p) => `- \`${p}\``).join('\n') : '',
+        snippets.length ? '\n### 最近关键内容\n' + snippets.slice(-6).join('\n') : '',
+        '\n请简短确认已理解以上上下文，然后等我继续指示。'
+      ].filter(Boolean);
+
+      const summary = lines.join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(summary);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = summary;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showCompactToast(`📋 已复制交接摘要（${summary.length} 字），新开对话粘贴即可继续`, false);
+      return true;
+    } catch (err) {
+      showCompactToast('⚠️ 复制交接摘要失败，请重试', true);
+      return false;
+    }
+  };
+})();
+/* __AG_PERF_HANDOFF_END__ */

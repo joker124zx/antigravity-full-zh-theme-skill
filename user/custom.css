@@ -1372,3 +1372,56 @@ button[data-testid="project-header"] .ag-sb-folder-badges .ag-sb-folder-badge sp
   transform: translateX(15px);
 }
 /* __AG_PLUGIN_SIDEBAR_ENHANCE_END__ */
+
+/* __AG_PERF_HANDOFF_CSS__ */
+.ag-ctx-sub-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ag-ctx-mini-btn {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #D4D4D8;
+  transition: background 0.12s ease, border-color 0.12s ease;
+  user-select: none;
+}
+
+.ag-ctx-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.ag-ctx-mini-btn[data-on="1"] {
+  color: #38BDF8;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+/* 纯性能模式：保留颜色、主题与字体，仅砍掉 GPU 合成层重开销 */
+html[data-ag-perf-mode="1"] *,
+html[data-ag-perf-mode="1"] *::before,
+html[data-ag-perf-mode="1"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+}
+
+html[data-ag-perf-mode="1"] #ag-ctx-popover-card {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35) !important;
+}
