@@ -4974,6 +4974,86 @@
   [
     "Build, test, and manage n8n workflows and Agents",
     "通过实例 MCP 服务器与官方技能构建、测试并管理 n8n 工作流与智能体。"
+  ],
+  [
+    "Search and access more data. Search the web",
+    "搜索并获取更多网页数据：全网检索、抓取与结构化提取网页内容。"
+  ],
+  [
+    "Transcribe meetings, interviews, podcasts and",
+    "将会议、访谈、播客等音视频高精度转写为带时间轴文本与纪要。"
+  ],
+  [
+    "Shared codebase context for Antigravity:",
+    "面向 Antigravity 的共享代码库上下文：语义检索与跨文件理解。"
+  ],
+  [
+    "See what GPTBot, ClaudeBot, PerplexityBot",
+    "查看 GPTBot、ClaudeBot、PerplexityBot 等 AI 爬虫对网站的抓取与收录情况。"
+  ],
+  [
+    "Generate 3D models from text or images with",
+    "通过文生 3D / 图生 3D 快速生成带贴图的三维模型资产。"
+  ],
+  [
+    "Interactive Deep Review manuscript and",
+    "交互式学术稿件深度审阅与页边批注工具。"
+  ],
+  [
+    "Create product images, marketing visuals,",
+    "生成电商商品图、营销视觉海报与宣传素材。"
+  ],
+  [
+    "Create images, logos, slide decks, videos,",
+    "一站式生成图片、Logo、演示文稿、视频与广告设计。"
+  ],
+  [
+    "Use files, terminal and processes on your own",
+    "安全操作本机的文件、终端命令与运行中进程。"
+  ],
+  [
+    "Design pages, components, and snippets in",
+    "在 Subframe 中可视化设计页面、组件并导出代码片段。"
+  ],
+  [
+    "Search and resolve primary legal sources",
+    "检索并解析多法域原始法律法规与判例来源。"
+  ],
+  [
+    "Antigravity CLI plugin for Sinch:",
+    "Sinch 官方 CLI 插件：接入多渠道消息通信与对话 API。"
+  ],
+  [
+    "Design, update, and publish websites with",
+    "使用 Framer 设计、更新并一键发布现代响应式网站。"
+  ],
+  [
+    "Research U.S. case law, statutes, regulations,",
+    "检索美国判例法、成文法、法规与法律依据。"
+  ],
+  [
+    "Create 3D models, worlds, materials, and",
+    "生成 3D 模型、虚拟场景、PBR 材质与三维资产。"
+  ],
+  [
+    "Bird is the communications infrastructure",
+    "面向 AI 智能体的全渠道消息通信基础设施（短信/邮件/WhatsApp 等）。"
+  ],
+  [
+    "Investigate cloud risk from your IDE:",
+    "直接在 IDE 中排查云安全风险、资产漏洞与合规告警。"
+  ],
+  [
+    "Research US case law, statutes, and",
+    "检索美国判例法、成文法与监管条文（法律研究助手）。"
+  ],
+  [
+    "Search European procurement data and",
+    "检索欧洲招投标与公共采购数据并管理商机。"
+  ],
+  [
+    "Connect to your managed Looker MCP server",
+    "连接托管的 Looker MCP 服务器，查询 BI 指标与数据报表。"
   ]
 ];
 
