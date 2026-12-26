@@ -4263,7 +4263,9 @@
   const unreadSet = window.__ag_unread_done_cids instanceof Set
     ? window.__ag_unread_done_cids
     : (window.__ag_unread_done_cids = new Set());
-  let wasRunning = false;
+  let runningSet = window.__ag_running_cids instanceof Set
+    ? window.__ag_running_cids
+    : (window.__ag_running_cids = new Set());
   let lastRenderedCount = -1;
   let origTitle = null;
   let origFaviconHref = null;
@@ -4296,7 +4298,7 @@
     return document.querySelector('link[rel="icon"], link[rel="shortcut icon"], link[rel*="icon"]');
   }
 
-  function getRunningState() {
+  function getActiveComposerRunning() {
     try {
       const footer = document.querySelector('.agy-composer-footer');
       if (footer) {
@@ -4319,6 +4321,25 @@
     } catch (e) {
       return false;
     }
+  }
+
+  function collectAllRunningCids() {
+    const nowRunning = new Set();
+    try {
+      const rows = document.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        if (r.querySelector('[data-testid="status-loading-spinner"]')) {
+          const cid = (r.getAttribute('data-cascade-id') || '').toLowerCase();
+          if (cid) nowRunning.add(cid);
+        }
+      }
+    } catch (e) {}
+    const activeCid = getActiveCid();
+    if (getActiveComposerRunning()) {
+      nowRunning.add(activeCid);
+    }
+    return nowRunning;
   }
 
   function syncBadgeVisual() {
@@ -4366,32 +4387,38 @@
     } catch (e) {}
   }
 
-  function markCurrentAsReadIfViewing() {
-    if (unreadSet.size === 0) return;
-    if (!document.hidden && document.hasFocus()) {
-      const cid = getActiveCid();
-      if (unreadSet.delete(cid)) {
-        syncBadgeVisual();
+  function scanAndSync() {
+    const activeCid = getActiveCid();
+    const isViewingForeground = !document.hidden && document.hasFocus();
+    const nowRunning = collectAllRunningCids();
+
+    // Any conversation that was running and just finished
+    let changed = false;
+    for (const cid of runningSet) {
+      if (!nowRunning.has(cid)) {
+        if (!isViewingForeground || cid !== activeCid) {
+          if (!unreadSet.has(cid)) {
+            unreadSet.add(cid);
+            changed = true;
+          }
+        }
       }
     }
+    runningSet = window.__ag_running_cids = nowRunning;
+
+    // Only mark current conversation as read when actually viewing it in foreground
+    if (isViewingForeground && unreadSet.delete(activeCid)) {
+      changed = true;
+    }
+    if (changed) syncBadgeVisual();
   }
 
-  window.addEventListener('focus', markCurrentAsReadIfViewing);
-  document.addEventListener('visibilitychange', markCurrentAsReadIfViewing);
+  window.addEventListener('focus', scanAndSync);
+  document.addEventListener('visibilitychange', scanAndSync);
+  window.addEventListener('popstate', scanAndSync);
 
-  window.__ag_done_badge_timer = setInterval(() => {
-    const running = getRunningState();
-    const cid = getActiveCid();
-    if (wasRunning && !running) {
-      if (document.hidden || !document.hasFocus()) {
-        unreadSet.add(cid);
-        syncBadgeVisual();
-      }
-    } else {
-      markCurrentAsReadIfViewing();
-    }
-    wasRunning = running;
-  }, 1000);
+  window.__ag_done_badge_timer = setInterval(scanAndSync, 1000);
+  scanAndSync();
 
   if (Array.isArray(window.__ag_cleanup_fns)) {
     window.__ag_cleanup_fns.push(() => {
@@ -4399,8 +4426,9 @@
         clearInterval(window.__ag_done_badge_timer);
         window.__ag_done_badge_timer = null;
       }
-      window.removeEventListener('focus', markCurrentAsReadIfViewing);
-      document.removeEventListener('visibilitychange', markCurrentAsReadIfViewing);
+      window.removeEventListener('focus', scanAndSync);
+      document.removeEventListener('visibilitychange', scanAndSync);
+      window.removeEventListener('popstate', scanAndSync);
     });
   }
 })();
