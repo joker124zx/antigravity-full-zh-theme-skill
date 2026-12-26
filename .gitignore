@@ -1,2 +1,6 @@
 dist/
 .cache/
+
+# Exclude oversized TTC font bundles
+*.ttc
+font-backup/
