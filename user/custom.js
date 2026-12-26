@@ -4743,6 +4743,57 @@
     'Featured': '精选推荐',
   };
 
+  const PREFIX_MAP = [
+  [
+    "Connect Antigravity to your Notion workspace",
+    "将 Antigravity 连接到你的 Notion 工作区，使用 MCP 服务器与技能进行研究、文档、会议准备与任务跟踪。"
+  ],
+  [
+    "The product development system for teams and agents",
+    "面向团队与智能体的产品研发管理系统。"
+  ],
+  [
+    "Teamwork Graph CLI is Atlassian's agent-first",
+    "Atlassian 面向智能体的协作图谱 CLI，统一连接 Jira、Confluence 与团队工作流。"
+  ],
+  [
+    "Connect Antigravity to Dropbox to search",
+    "将 Antigravity 连接到 Dropbox，支持搜索、预览与管理云端文件。"
+  ],
+  [
+    "Connect Antigravity to your ClickUp workspace",
+    "将 Antigravity 连接到你的 ClickUp 工作区，管理任务、文档与项目进度。"
+  ],
+  [
+    "The AI notepad for meetings. Connect to your",
+    "AI 会议纪要笔记本，连接并检索你的会议记录与待办要点。"
+  ],
+  [
+    "Build and deploy web apps and AI agents on Vercel",
+    "在 Vercel 上构建并部署 Web 应用与 AI 智能体，支持 Next.js、AI SDK 与官方 MCP。"
+  ],
+  [
+    "Build and deploy on Netlify:",
+    "在 Netlify 上构建并部署：函数、边缘函数、Blobs、数据库、图像 CDN 与 AI Gateway。"
+  ],
+  [
+    "Official Supabase plugin for Antigravity",
+    "Antigravity 官方 Supabase 插件：提供数据库、认证、存储与 Postgres 最佳实践。"
+  ],
+  [
+    "Overview and routing guide for the Antigravity Robotics plugin suite",
+    "Antigravity 机器人与 CAD 仿真插件套件总览及路由指南。"
+  ],
+  [
+    "Collection of tools for tandem mass spectrometry",
+    "面向串联质谱（MS/MS）分析、谱图预处理与谱库检索的工具集。"
+  ],
+  [
+    "Collection of tools for earth science analysis",
+    "面向地球科学分析、卫星嵌入与地球引擎地理空间工作流的工具集。"
+  ]
+];
+
   function translateMarketplace() {
     if ((document.documentElement.getAttribute('lang') || '').toLowerCase() !== 'zh-cn') return;
     if (!window.location.pathname.includes('/customizations')) return;
@@ -4750,13 +4801,21 @@
     let node;
     while ((node = walker.nextNode())) {
       const p = node.parentElement;
-      if (!p || p.closest('code, pre, [contenteditable="true"], input, textarea')) continue;
+      if (!p || p.closest('style, script, noscript, code, pre, [contenteditable="true"], input, textarea')) continue;
       const raw = node.nodeValue || '';
       const trimmed = raw.trim();
       if (!trimmed || trimmed.length > 260) continue;
       if (EXACT_MAP[trimmed]) {
         const next = raw.replace(trimmed, EXACT_MAP[trimmed]);
         if (node.nodeValue !== next) node.nodeValue = next;
+        continue;
+      }
+      for (let i = 0; i < PREFIX_MAP.length; i++) {
+        if (trimmed.startsWith(PREFIX_MAP[i][0])) {
+          const next = raw.replace(trimmed, PREFIX_MAP[i][1]);
+          if (node.nodeValue !== next) node.nodeValue = next;
+          break;
+        }
       }
     }
   }
