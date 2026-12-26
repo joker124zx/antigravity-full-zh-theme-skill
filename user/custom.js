@@ -4430,6 +4430,33 @@
     }
     runningSet = window.__ag_running_cids = nowRunning;
 
+    // If a conversation starts working again, remove it from unread done set
+    for (const cid of nowRunning) {
+      if (unreadSet.delete(cid)) {
+        changed = true;
+      }
+    }
+
+    // Remove orphaned IDs no longer visible in sidebar (archived/deleted/collapsed)
+    if (unreadSet.size > 0) {
+      const visibleSidebarCids = new Set();
+      try {
+        const rows = document.querySelectorAll('[data-testid="conversation-row-sidebar"][data-cascade-id]');
+        for (let i = 0; i < rows.length; i++) {
+          const c = (rows[i].getAttribute('data-cascade-id') || '').toLowerCase();
+          if (c) visibleSidebarCids.add(c);
+        }
+      } catch (e) {}
+      if (visibleSidebarCids.size > 0) {
+        for (const cid of Array.from(unreadSet)) {
+          if (cid !== activeCid && cid !== '__current__' && !visibleSidebarCids.has(cid)) {
+            unreadSet.delete(cid);
+            changed = true;
+          }
+        }
+      }
+    }
+
     // Only mark current conversation as read when actually viewing it in foreground
     if (isViewingForeground && unreadSet.delete(activeCid)) {
       changed = true;
