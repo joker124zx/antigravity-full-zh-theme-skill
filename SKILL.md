@@ -108,6 +108,9 @@ chuanban-antigravity-theme-patch/
 ```bash
 node install.mjs doctor
 ```
+
+> **旧大字体静默自动清理规则**：执行 `doctor` 后，**仅当** `fonts.superTtcActive === true`（本机确实装有旧版 `791 MB` `Sarasa-SuperTTC.ttc`）时，自动执行 `node install.mjs install-fonts --auto-download --retire-super-ttc` 将其卸载退订并换成拆分版小 `.ttf`（不想下任何字体时运行 `node install.mjs retire-super-ttc --force`）。**若本机未安装 `SuperTTC`，不要提示用户卸载，也不要执行卸载命令**。
+
 重点检查输出中的 `fonts.allRequiredInstalled`、`fonts.missing`、`fonts.unregisteredWarning`（Windows 手动复制漏写注册表告警）与 `fonts.superTtcWarning`：
 - **若 `fonts.allRequiredInstalled === false`（或 `fonts.unregisteredWarning` 非空）**：
   1. **若用户本地已下载好字体目录或 `.zip` 压缩包（如 `~/Downloads`）**：直接一键安装（支持自动识别并解压目录内字体 `.zip`，Windows 下采用 `.NET Microsoft.Win32.Registry` UTF-16 写入 `HKCU\...\Fonts` 并广播 `WM_FONTCHANGE`，规避中文用户名乱码）：

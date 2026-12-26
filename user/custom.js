@@ -4357,11 +4357,7 @@
     if (unreadDone) return;
     unreadDone = true;
     try { if (typeof window.__agTaskbarAlert === 'function') window.__agTaskbarAlert('show'); } catch (e) {}
-    try {
-      if (typeof navigator.setAppBadge === 'function') {
-        Promise.resolve(navigator.setAppBadge(1)).catch(() => {});
-      }
-    } catch (e) {}
+    // Using native Windows pure red dot overlay icon via __agTaskbarAlert (no small "1" badge)
     try {
       const curTitle = document.title || 'Antigravity';
       if (!curTitle.startsWith(BADGE_PREFIX)) {

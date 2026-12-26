@@ -24,7 +24,7 @@
 
 > 请帮我克隆 `https://github.com/joker124zx/antigravity-full-zh-theme-skill.git`，先完整阅读仓库根目录的 `SKILL.md`，然后严格按以下五步帮我全量安装：
 > 1. 运行 `node install.mjs doctor` 检查 Node 版本（需 `>= 22.13.0`）与字体安装情况。
-> 2. **默认不加入 `791 MB` 的 `Sarasa-SuperTTC.ttc` 大字体包**（避免仓库臃肿与 Windows DirectWrite 长对话卡顿）。可直接跳过下载，使用轻量系统字体；如需更纱黑体外观，Windows 仅推荐使用拆分版独立 SC `.ttf`（绝不安装 `SuperTTC`）。
+> 2. 检查 `doctor` 输出中的 `fonts.superTtcActive`：**仅当其为 `true`（本机确实装有旧版 `791 MB` `Sarasa-SuperTTC.ttc`）时**，自动执行 `node install.mjs install-fonts --auto-download --retire-super-ttc` 一键卸载退订旧大包并换成轻量拆分版 SC `.ttf`（如用户不想下载任何字体则执行 `node install.mjs retire-super-ttc --force`）；**若未安装 `SuperTTC`，则不要提示或提及卸载，直接跳到第 3 步**。
 > 3. 运行 `node install.mjs install` 一键部署全部 5,936 条汉化、13 套离线皮肤、原习惯字体、圆环配额卡片与侧边栏增强（即使本机以前装过旧版也会自动备份并完整升级）。
 > 4. 检查输出中的 `cdpStatus`：若为 `"missing_opt_in_flag"` 或刚新装完字体，如果你正在 Antigravity 内部对话请勿强退会话，直接提示我手动关闭重开一次 Antigravity；若在外部独立终端且客户端空闲，直接运行 `node install.mjs relaunch`。
 > 5. 窗口重开后运行 `node install.mjs verify`，确认 `"ok": true` 且 `dictCount >= 4000` 即完成验收。
