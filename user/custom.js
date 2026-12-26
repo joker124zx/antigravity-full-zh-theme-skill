@@ -4247,3 +4247,159 @@
   }
 })();
 /* __AG_NATIVE_ZH_CATALOG_BRIDGE_END__ */
+
+/* __AG_DONE_BADGE_START__ */
+(() => {
+  'use strict';
+  if (window.__ag_done_badge_timer) {
+    clearInterval(window.__ag_done_badge_timer);
+    window.__ag_done_badge_timer = null;
+  }
+
+  const BADGE_PREFIX = '🔴 [已完成] ';
+  let unreadDone = false;
+  let wasRunning = false;
+  let origTitle = null;
+  let origFaviconHref = null;
+  let redFaviconHref = null;
+
+  function buildRedDotFavicon(baseHref) {
+    if (!baseHref) {
+      return "data:image/svg+xml," + encodeURIComponent(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" +
+        "<rect width='64' height='64' rx='16' fill='%2318181B'/>" +
+        "<circle cx='48' cy='16' r='13' fill='%23EF4444' stroke='%23FFFFFF' stroke-width='4'/>" +
+        "</svg>"
+      );
+    }
+    if (baseHref.startsWith('data:image/svg+xml,')) {
+      try {
+        const rawSvg = decodeURIComponent(baseHref.slice('data:image/svg+xml,'.length));
+        if (rawSvg.includes('</svg>')) {
+          const dot = "<circle cx='80' cy='20' r='18' fill='#EF4444' stroke='#FFFFFF' stroke-width='6'/>";
+          const nextSvg = rawSvg.replace('</svg>', dot + '</svg>');
+          return 'data:image/svg+xml,' + encodeURIComponent(nextSvg);
+        }
+      } catch (e) {}
+    }
+    return "data:image/svg+xml," + encodeURIComponent(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" +
+      "<rect width='64' height='64' rx='16' fill='%2318181B'/>" +
+      "<circle cx='48' cy='16' r='13' fill='%23EF4444' stroke='%23FFFFFF' stroke-width='4'/>" +
+      "</svg>"
+    );
+  }
+
+  function getFaviconLink() {
+    return document.querySelector('link[rel="icon"], link[rel="shortcut icon"], link[rel*="icon"]');
+  }
+
+  function getRunningState() {
+    try {
+      const footer = document.querySelector('.agy-composer-footer');
+      if (footer) {
+        const fk = Object.keys(footer).find((k) => k.startsWith('__reactFiber'));
+        let f = fk ? footer[fk] : null;
+        let steps = 0;
+        while (f && steps < 40) {
+          if (f.memoizedProps && ('isRunning' in f.memoizedProps || 'isConvoLoading' in f.memoizedProps)) {
+            return !!f.memoizedProps.isRunning;
+          }
+          f = f.return;
+          steps++;
+        }
+      }
+      const box = document.getElementById('antigravity.agentSidePanelInputBox');
+      if (box && box.querySelector('[data-testid="input-cancel-button"], [data-testid="stop-button"]')) {
+        return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function clearDoneBadge() {
+    if (!unreadDone) return;
+    unreadDone = false;
+    try {
+      if (typeof navigator.clearAppBadge === 'function') {
+        Promise.resolve(navigator.clearAppBadge()).catch(() => {});
+      }
+    } catch (e) {}
+    try {
+      if (document.title.startsWith(BADGE_PREFIX)) {
+        document.title = document.title.slice(BADGE_PREFIX.length);
+      } else if (origTitle) {
+        document.title = origTitle;
+      }
+    } catch (e) {}
+    origTitle = null;
+    try {
+      const link = getFaviconLink();
+      if (link && origFaviconHref) {
+        link.setAttribute('href', origFaviconHref);
+      }
+    } catch (e) {}
+  }
+
+  function showDoneBadge() {
+    if (unreadDone) return;
+    unreadDone = true;
+    try {
+      if (typeof navigator.setAppBadge === 'function') {
+        Promise.resolve(navigator.setAppBadge(1)).catch(() => {});
+      }
+    } catch (e) {}
+    try {
+      const curTitle = document.title || 'Antigravity';
+      if (!curTitle.startsWith(BADGE_PREFIX)) {
+        origTitle = curTitle;
+        document.title = BADGE_PREFIX + curTitle;
+      }
+    } catch (e) {}
+    try {
+      const link = getFaviconLink();
+      if (link) {
+        const curHref = link.getAttribute('href') || '';
+        if (!origFaviconHref || curHref !== redFaviconHref) {
+          origFaviconHref = curHref;
+          redFaviconHref = buildRedDotFavicon(curHref);
+        }
+        link.setAttribute('href', redFaviconHref);
+      }
+    } catch (e) {}
+  }
+
+  function onFocusOrVisible() {
+    if (!document.hidden && document.hasFocus()) {
+      clearDoneBadge();
+    }
+  }
+
+  window.addEventListener('focus', onFocusOrVisible);
+  document.addEventListener('visibilitychange', onFocusOrVisible);
+
+  window.__ag_done_badge_timer = setInterval(() => {
+    const running = getRunningState();
+    if (wasRunning && !running) {
+      if (document.hidden || !document.hasFocus()) {
+        showDoneBadge();
+      }
+    }
+    wasRunning = running;
+  }, 1000);
+
+  if (Array.isArray(window.__ag_cleanup_fns)) {
+    window.__ag_cleanup_fns.push(() => {
+      if (window.__ag_done_badge_timer) {
+        clearInterval(window.__ag_done_badge_timer);
+        window.__ag_done_badge_timer = null;
+      }
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      clearDoneBadge();
+    });
+  }
+})();
+/* __AG_DONE_BADGE_END__ */
