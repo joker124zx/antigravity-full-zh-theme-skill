@@ -1838,12 +1838,30 @@
   }
 
   function mountAppearanceExtraRows() {
+    const anchors = [];
     const langRows = document.querySelectorAll('[data-ag-lang-row="1"]');
-    if (!langRows.length) return;
-
     for (let i = 0; i < langRows.length; i++) {
-      const langRow = langRows[i];
-      const card = langRow.parentElement;
+      if (langRows[i].parentElement) anchors.push({ row: langRows[i], card: langRows[i].parentElement });
+    }
+    if (!anchors.length) {
+      const tgs = document.querySelectorAll('[data-slot="toggle-group"][data-ag-theme-toggle-group="1"]');
+      for (let i = 0; i < tgs.length; i++) {
+        const card = tgs[i].closest('.agy-card') || tgs[i].parentElement?.parentElement;
+        const row = tgs[i].closest('.flex.justify-between') || tgs[i].parentElement;
+        if (card && row) anchors.push({ row, card });
+      }
+    }
+    if (!anchors.length) {
+      const updRows = document.querySelectorAll('[data-ag-patch-update-row="1"]');
+      for (let i = 0; i < updRows.length; i++) {
+        if (updRows[i].parentElement) anchors.push({ row: updRows[i], card: updRows[i].parentElement });
+      }
+    }
+    if (!anchors.length) return;
+
+    for (let i = 0; i < anchors.length; i++) {
+      const langRow = anchors[i].row;
+      const card = anchors[i].card;
       if (!card) continue;
 
       // 绑定上方船板 7 套皮肤按钮点击：点船板非原版皮肤时自动退出 AreSet 创意皮肤
@@ -4396,7 +4414,13 @@
     let changed = false;
     for (const cid of runningSet) {
       if (!nowRunning.has(cid)) {
-        if (!isViewingForeground || cid !== activeCid) {
+        const add = !isViewingForeground || cid !== activeCid;
+        try {
+          const log = window.__ag_badge_debug_log || (window.__ag_badge_debug_log = []);
+          log.push({ ts: new Date().toLocaleTimeString(), cid: cid.slice(0, 8), activeCid: activeCid.slice(0, 8), fg: isViewingForeground, hidden: document.hidden, focus: document.hasFocus(), added: add });
+          if (log.length > 12) log.shift();
+        } catch (e) {}
+        if (add) {
           if (!unreadSet.has(cid)) {
             unreadSet.add(cid);
             changed = true;
