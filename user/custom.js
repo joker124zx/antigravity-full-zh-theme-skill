@@ -4411,8 +4411,10 @@
       changed = true;
     }
     if (changed) syncBadgeVisual();
+    return unreadSet.size;
   }
 
+  window.__ag_scan_done_badge = scanAndSync;
   window.addEventListener('focus', scanAndSync);
   document.addEventListener('visibilitychange', scanAndSync);
   window.addEventListener('popstate', scanAndSync);
