@@ -1428,3 +1428,6 @@ html[data-ag-perf-mode="1"] #ag-ctx-popover-card {
 
 /* 隐藏官方重复的灰白上下文圆环，仅保留增强圆环胶囊 */
 [data-testid="context-usage-indicator"] { display: none !important; }
+
+/* 固定圆环胶囊最小宽度，避免数字位数变化引起抖动 */
+#ag-ctx-ring-pill { min-width: 58px !important; font-variant-numeric: lining-nums tabular-nums !important; flex-shrink: 0 !important; }

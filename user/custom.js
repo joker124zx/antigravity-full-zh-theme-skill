@@ -1644,14 +1644,8 @@
       });
     }
 
-    // 精确挂载到「极速模式 (permissions-selector-trigger)」右侧、语音/发送按钮左侧
-    const permBtn = rightGroup.querySelector('[data-testid="permissions-selector-trigger"]');
-    const permWrap = permBtn ? (permBtn.parentElement !== rightGroup ? permBtn.closest('div') : permBtn) : null;
-    if (permWrap && permWrap.parentElement === rightGroup) {
-      if (permWrap.nextSibling !== pill) {
-        rightGroup.insertBefore(pill, permWrap.nextSibling);
-      }
-    } else if (pill.parentElement !== rightGroup) {
+    // 挂载到 rightGroup 最左侧（「极速模式」左侧），保持官方「极速模式 + 语音 + 发送」位置纹丝不动
+    if (rightGroup.firstElementChild !== pill) {
       rightGroup.insertBefore(pill, rightGroup.firstElementChild);
     }
 
