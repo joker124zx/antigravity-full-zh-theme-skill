@@ -4525,3 +4525,86 @@
   };
 })();
 /* __AG_PERF_HANDOFF_END__ */
+
+/* __AG_MEDIA_GUARD_START__ */
+(() => {
+  'use strict';
+  if (window.__ag_media_guard_timer) {
+    clearInterval(window.__ag_media_guard_timer);
+    window.__ag_media_guard_timer = null;
+  }
+
+  const activeMedia = new Set();
+
+  function killMedia(el) {
+    try { el.loop = false; el.removeAttribute('loop'); } catch (e) {}
+    try { el.pause(); } catch (e) {}
+    try { el.muted = true; } catch (e) {}
+    try {
+      el.removeAttribute('src');
+      el.srcObject = null;
+      if (typeof el.load === 'function') el.load();
+    } catch (e) {}
+  }
+
+  function disableLoop(el) {
+    if (!el) return;
+    try { el.loop = false; } catch (e) {}
+    try { el.removeAttribute('loop'); } catch (e) {}
+  }
+
+  function onPlayCapture(ev) {
+    const el = ev && ev.target;
+    if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+    if (el.tagName === 'VIDEO') disableLoop(el);
+    activeMedia.add(el);
+  }
+
+  function onEndedCapture(ev) {
+    const el = ev && ev.target;
+    if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+    activeMedia.delete(el);
+  }
+
+  function checkAndCleanupMedia() {
+    if (!activeMedia.size) return;
+    for (const el of Array.from(activeMedia)) {
+      if (!el.isConnected) {
+        killMedia(el);
+        activeMedia.delete(el);
+        continue;
+      }
+      if (el.paused || el.ended) {
+        activeMedia.delete(el);
+        continue;
+      }
+      if (el.tagName === 'VIDEO') {
+        disableLoop(el);
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (st.display === 'none' || st.visibility === 'hidden' || (r.width === 0 && r.height === 0)) {
+          killMedia(el);
+          activeMedia.delete(el);
+        }
+      }
+    }
+  }
+
+  document.addEventListener('play', onPlayCapture, true);
+  document.addEventListener('ended', onEndedCapture, true);
+  window.addEventListener('popstate', checkAndCleanupMedia);
+  window.__ag_media_guard_timer = setInterval(checkAndCleanupMedia, 500);
+
+  if (Array.isArray(window.__ag_cleanup_fns)) {
+    window.__ag_cleanup_fns.push(() => {
+      if (window.__ag_media_guard_timer) {
+        clearInterval(window.__ag_media_guard_timer);
+        window.__ag_media_guard_timer = null;
+      }
+      document.removeEventListener('play', onPlayCapture, true);
+      document.removeEventListener('ended', onEndedCapture, true);
+      window.removeEventListener('popstate', checkAndCleanupMedia);
+    });
+  }
+})();
+/* __AG_MEDIA_GUARD_END__ */
