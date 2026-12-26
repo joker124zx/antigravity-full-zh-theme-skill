@@ -1509,7 +1509,7 @@
   function renderPopoverContent(card, m) {
     if (!card || !m) return;
     const st = getGaugeVisualStatus(m.pctExact);
-    const pctText = m.hasData ? `${m.pctExact.toFixed(1)}%` : '0.0%';
+    const pctText = m.hasData ? `${m.pctExact.toFixed(1)}%` : '—';
     const enabled = isAutoCompactEnabled();
     const threshold = getAutoCompactThreshold();
 
@@ -1667,7 +1667,7 @@
     const rich = extractRichMetrics(validPayload);
     window.__ag_last_rich_metrics = rich;
     const st = getGaugeVisualStatus(rich.pctExact);
-    pill.innerHTML = `${buildMiniRingSvg(rich.pctExact, st.color)}<span>${rich.pctInt}%</span>`;
+    pill.innerHTML = `${buildMiniRingSvg(rich.pctExact, st.color)}<span>${rich.hasData ? rich.pctInt + '%' : '—'}</span>`;
 
     const openCard = document.getElementById('ag-ctx-popover-card');
     if (openCard && openCard.getAttribute('data-visible') === '1') {
