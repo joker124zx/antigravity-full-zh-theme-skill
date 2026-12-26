@@ -4608,3 +4608,56 @@
   }
 })();
 /* __AG_MEDIA_GUARD_END__ */
+
+/* __AG_SIDEBAR_TIME_ZH_START__ */
+(() => {
+  'use strict';
+  if (window.__ag_sidebar_time_timer) {
+    clearInterval(window.__ag_sidebar_time_timer);
+    window.__ag_sidebar_time_timer = null;
+  }
+
+  function toZhRelTime(raw) {
+    const t = String(raw || '').trim();
+    if (!t) return null;
+    if (/^(now|just now)$/i.test(t)) return '刚刚';
+    const m = t.match(/^(\d+)\s*(mo|s|m|h|d|w|y)$/i);
+    if (!m) return null;
+    const n = m[1];
+    const u = m[2].toLowerCase();
+    if (u === 's') return n + '秒';
+    if (u === 'm') return n + '分钟';
+    if (u === 'h') return n + '小时';
+    if (u === 'd') return n + '天';
+    if (u === 'w') return n + '周';
+    if (u === 'mo') return n + '个月';
+    if (u === 'y') return n + '年';
+    return null;
+  }
+
+  function translateSidebarTimes() {
+    if ((document.documentElement.getAttribute('lang') || '').toLowerCase() !== 'zh-cn') return;
+    const spans = document.querySelectorAll('[data-testid="conversation-row-sidebar"] .agy-row-status span');
+    for (let i = 0; i < spans.length; i++) {
+      const el = spans[i];
+      if (el.children.length > 0) continue;
+      const next = toZhRelTime(el.textContent);
+      if (next && el.textContent !== next) {
+        el.textContent = next;
+      }
+    }
+  }
+
+  translateSidebarTimes();
+  window.__ag_sidebar_time_timer = setInterval(translateSidebarTimes, 2000);
+
+  if (Array.isArray(window.__ag_cleanup_fns)) {
+    window.__ag_cleanup_fns.push(() => {
+      if (window.__ag_sidebar_time_timer) {
+        clearInterval(window.__ag_sidebar_time_timer);
+        window.__ag_sidebar_time_timer = null;
+      }
+    });
+  }
+})();
+/* __AG_SIDEBAR_TIME_ZH_END__ */
