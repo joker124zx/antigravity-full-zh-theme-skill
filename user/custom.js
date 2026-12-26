@@ -4741,6 +4741,17 @@
     'Official': '官方',
     'Partner': '合作伙伴',
     'Featured': '精选推荐',
+    "Google Antigravity SDK": "Google Antigravity SDK",
+    "Modern Web Guidance": "现代 Web 开发指南",
+    "CAD and Simulation": "CAD 与物理仿真",
+    "Robotics Planning & Control": "机器人规划与控制",
+    "Robotics Simulation (MuJoCo)": "机器人仿真（MuJoCo）",
+    "Human-Robot Interaction": "人机交互（HRI）",
+    "Robotics Hardware Design": "机器人硬件设计",
+    "Scientific Literature": "科学文献检索与核查",
+    "Structural Biology": "结构生物学",
+    "Adspirer Marketing Analytics": "Adspirer 营销分析",
+    "Atlassian Teamwork Graph CLI": "Atlassian 协作图谱 CLI",
   };
 
   const PREFIX_MAP = [
@@ -4791,6 +4802,178 @@
   [
     "Collection of tools for earth science analysis",
     "面向地球科学分析、卫星嵌入与地球引擎地理空间工作流的工具集。"
+  ],
+  [
+    "Prototype, build & run modern apps that users love with Firebase",
+    "使用 Firebase 的后端、AI 与运维基础设施快速原型开发、构建并运行现代应用。"
+  ],
+  [
+    "Up-to-date documentation lookup. Pull version-specific documentation",
+    "实时检索最新官方文档：将指定版本的文档与代码示例直接拉取到编程智能体上下文。"
+  ],
+  [
+    "Investigate production issues with real Dynatrace data:",
+    "基于真实 Dynatrace 数据排查线上问题：根因分析、日志、指标、链路追踪与漏洞。"
+  ],
+  [
+    "Accept payments and grow your business. Stripe's official MCP server",
+    "接入在线支付并助力业务增长：通过 Stripe 官方 MCP 管理客户、商品、价格、账单、订阅与退款。"
+  ],
+  [
+    "Read, draft, and edit docs.",
+    "读取、起草并编辑 Google 文档。"
+  ],
+  [
+    "Search, read, draft, and send emails in Gmail.",
+    "在 Gmail 中搜索、阅读、起草并发送邮件。"
+  ],
+  [
+    "Check availability, schedule events, and RSVP.",
+    "查看空闲时间、安排日程并回复邀请。"
+  ],
+  [
+    "Read, edit, and export presentations.",
+    "读取、编辑并导出演示文稿。"
+  ],
+  [
+    "Reliable automation, in-depth debugging, and performance analysis in Chrome",
+    "使用 Chrome DevTools 与 Puppeteer 在 Chrome 中进行可靠自动化、深度调试与性能分析。"
+  ],
+  [
+    "Build applications and shell workflows with the Gemini Interactions API",
+    "使用 Gemini Interactions / Decisions / Live / Embeddings / Genie 4 与 CLI 构建应用与多模态工作流。"
+  ],
+  [
+    "Using the Google Antigravity Python SDK to build AI agents",
+    "使用 Google Antigravity Python SDK 构建自主 AI 智能体。"
+  ],
+  [
+    "Create, edit, review, resize, and brand-check Canva designs",
+    "通过 Canva MCP 服务器创建、编辑、审阅、调整尺寸并核验 Canva 设计的品牌规范。"
+  ],
+  [
+    "Turn Figma designs into production code, map components with Code Connect",
+    "将 Figma 设计稿转为生产代码、通过 Code Connect 映射组件，并在 Antigravity 中创建或编辑 Figma 文件。"
+  ],
+  [
+    "Give your AI agent 600,000+ real app screens",
+    "为 AI 提供 60 万+ 真实应用界面参考，按你的设计系统重绘界面并附参考来源。"
+  ],
+  [
+    "Connect your agent to invideo's AI-native video editor",
+    "连接 invideo AI 原生视频剪辑器，在真实时间线上实时完成剪辑、调色与混音。"
+  ],
+  [
+    "Connect to the official Blender Lab MCP server",
+    "连接官方 Blender Lab MCP 服务器，检查、创建并编辑 Blender 三维场景。"
+  ],
+  [
+    "Build 3D CAD models, PCBs & physics sims with a live 3D viewer",
+    "带实时 3D 查看器的参数化 CAD 建模、PCB 设计、FEA/CFD/SPICE 物理仿真与渲染工具。"
+  ],
+  [
+    "Bring up, calibrate, perceive, plan, and control real and simulated robots",
+    "校准、感知、规划并控制真实与仿真机器人：三维定位、逆运动学、避障规划、视觉伺服与安全规则。"
+  ],
+  [
+    "Build and inspect live MuJoCo Studio simulations",
+    "构建与检查 MuJoCo Studio 实时仿真、在 Blender 中审计 3D 资产并训练 GPU 强化学习策略。"
+  ],
+  [
+    "Human-robot interaction (HRI) skills for expressive robot gestures",
+    "面向机器人表情动作、视频引导模仿（MuJoCo）与社交机器人的人机交互技能。"
+  ],
+  [
+    "Design, verify, and build 3D-printable robot tools, fixtures, scenes",
+    "在 MuJoCo 中设计、验证并构建可 3D 打印的机器人工具、夹具、场景与桌面机械臂。"
+  ],
+  [
+    "Search, synthesize, and review scientific literature, clinical trials",
+    "检索、综合并审阅科学文献、临床试验与预印本论文。"
+  ],
+  [
+    "Antigravity for science highlights, and an overview of the main science plugins.",
+    "Antigravity 科研套件亮点速览及核心科学插件总览。"
+  ],
+  [
+    "AlphaGenome and major genetics databases to analyze DNA variants",
+    "基于 AlphaGenome 与主流遗传学数据库分析 DNA 变异、基因调控与疾病关联。"
+  ],
+  [
+    "Teamwork Graph CLI is Atlassian's agent-first interface",
+    "Atlassian 面向智能体的协作图谱 CLI，统一连接 Jira 问题、Confluence 页面、Bitbucket PR 与团队上下文。"
+  ],
+  [
+    "Build, deploy and manage apps on Cloudflare Workers",
+    "通过单一 MCP 服务器与平台技能在 Cloudflare Workers、存储和 AI 上构建、部署与管理应用。"
+  ],
+  [
+    "Deploy, configure, monitor, and troubleshoot apps, databases, and infrastructure on Railway",
+    "通过 Railway 官方技能与托管 MCP 在 Antigravity 中部署、配置、监控与排查应用和数据库。"
+  ],
+  [
+    "Build, publish, and manage WordPress.com and Jetpack-connected sites",
+    "构建、发布并管理 WordPress.com 与 Jetpack 站点：起草文章、编辑区块、查看流量与管理插件。"
+  ],
+  [
+    "Build Wix apps and headless sites, and manage Wix stores",
+    "使用 Wix CLI 技能与官方 MCP 构建 Wix 应用、无头站点并管理商店、预约与 CMS。"
+  ],
+  [
+    "Make your coding agent a better engineer",
+    "提升编程智能体的工程实践与代码质量。"
+  ],
+  [
+    "Unity's official plugin for Antigravity, with curated skills",
+    "Unity 官方 Antigravity 插件，内置游戏开发、变现与性能优化精选技能。"
+  ],
+  [
+    "CodeRabbit is the governance and control layer for agentic software development",
+    "CodeRabbit 为智能体软件开发提供治理与审查控制层，提升 AI 编写代码的可信度。"
+  ],
+  [
+    "Give your agent a real browser: navigate, click, type, screenshot",
+    "为智能体配备真实浏览器：在本地或 Browserbase 云端导航、点击、输入、截图并提取网页数据。"
+  ],
+  [
+    "Automate workflows across 10,000+ apps. Run one-off actions",
+    "跨 10,000+ 应用自动化工作流：一键操作或编排 YouTube、Instagram、Gmail、Slack 等任务。"
+  ],
+  [
+    "SEO workflows on live Semrush data:",
+    "基于 Semrush 实时数据的 SEO 工作流：关键词研究、站点审计、外链、竞品与流量分析。"
+  ],
+  [
+    "Search and read your Wispr Flow meeting notes",
+    "只读检索并查看你的 Wispr Flow 会议纪要、转写文本、便签与日历事件。"
+  ],
+  [
+    "Databricks skills for the CLI, Apps, Lakebase",
+    "Databricks 官方技能：覆盖 CLI、Apps、Lakebase、模型服务、Lakeflow Jobs 与 Spark 管道迁移。"
+  ],
+  [
+    "Manage your Bigin CRM from Antigravity:",
+    "在 Antigravity 中管理 Bigin CRM：查看销售管道、联系人和商机、跟进记录与发送邮件。"
+  ],
+  [
+    "Review pull requests, triage issues, debug GitHub Actions runs",
+    "审阅 PR、分拣 Issue、排查 GitHub Actions 并直接调用 GitHub API（自动配置 gh CLI）。"
+  ],
+  [
+    "Bring Claude, GPT, Kimi & more into Antigravity.",
+    "将 Claude、GPT、Kimi 等多模型接入 Antigravity，支持多模型圆桌讨论与交叉审阅。"
+  ],
+  [
+    "Generate and edit 3D models from text or images, including texturing",
+    "通过 Tripo API 文/图生成与编辑 3D 模型（含贴图、分割、绑骨与动画），适用于游戏与 3D 打印。"
+  ],
+  [
+    "Read-only marketing analytics: report spend, conversions",
+    "只读营销分析：汇总多广告平台、GA4 与 Search Console 的花费、转化、CPA 和 ROAS。"
+  ],
+  [
+    "Build, test, and manage n8n workflows and Agents",
+    "通过实例 MCP 服务器与官方技能构建、测试并管理 n8n 工作流与智能体。"
   ]
 ];
 
