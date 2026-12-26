@@ -4687,3 +4687,90 @@
   }
 })();
 /* __AG_SIDEBAR_TIME_ZH_END__ */
+
+/* __AG_MARKETPLACE_ZH_START__ */
+(() => {
+  'use strict';
+  if (window.__ag_marketplace_zh_timer) {
+    clearInterval(window.__ag_marketplace_zh_timer);
+    window.__ag_marketplace_zh_timer = null;
+  }
+
+  const EXACT_MAP = {
+    'Google Workspace': 'Google 办公套件',
+    'Connect to Google Workspace, including Docs, Sheets, Slides, Drive, Calendar, and Gmail.': '连接 Google 办公套件（文档、表格、幻灯片、云盘、日历与 Gmail）。',
+    'Build with Google': 'Google 开发者平台',
+    "Build on Google's developer platforms, including Android, Chrome, Gemini, and Google Cloud.": '基于 Android、Chrome、Gemini 与 Google Cloud 等平台构建应用。',
+    'Design, Creative & Media': '设计、创意与媒体',
+    'Design, creative, and media tools.': '设计、创意与多媒体制作工具。',
+    'Robotics & Hardware Engineering': '机器人与硬件工程',
+    'Robot simulation, planning and control, human-robot interaction, and hardware engineering.': '机器人仿真、规划控制、人机交互与硬件工程工具。',
+    'Science': '科学研究',
+    'Agent skills, databases, and interactive viewers for scientific research.': '面向科研的智能体技能、权威数据库与交互式查看器。',
+    'Productivity & Project Management': '效率与项目管理',
+    'Plan work, track issues, sign documents, and manage your notes and files.': '规划任务、追踪问题、签署文档并管理笔记与文件。',
+    'Cloud Hosting & Deployment': '云托管与部署',
+    'Deploy and host your apps, sites, and their backends.': '部署并托管你的应用、网站与后端服务。',
+    'Developer Tools': '开发者工具',
+    'APIs, services, and tools to build, test, secure, and run your apps.': '用于构建、测试、安全加固与运行应用的 API 和服务。',
+    'Business': '商业与自动化',
+    'Payments, CRM, accounting, data, identity, customer support, marketing, and workflow automation.': '支付、客户管理、财务、数据、身份认证、客服与工作流自动化。',
+    'More Plugins': '更多插件',
+    'Explore other marketplace plugins': '探索更多市场插件',
+    'Search, upload, download, and share files.': '搜索、上传、下载并分享云端文件。',
+    'Read, write, and format spreadsheets.': '读取、写入并格式化电子表格。',
+    'Core tools and knowledge required to develop for Android.': 'Android 开发所需的核心工具与知识库。',
+    'Keep your coding agent up to date with the latest web best practices.': '让编程智能体紧跟最新 Web 开发最佳实践。',
+    'Create and edit images with Kling Image 4.0, generate Kling 4.0 and Flash videos with supported HDR settings, reuse Elements, and track tasks.': '使用 Kling Image 4.0 生图修图、生成 Kling 4.0/Flash 视频（支持 HDR）并管理任务。',
+    'Give your AI agent 600,000+ real app screens, and the skills to use them.': '为 AI 提供 60 万+ 真实应用界面参考与配套设计技能。',
+    'Build 3D CAD models, PCBs & physics sims with a live 3D viewer — parametric parts, 2D DXF/DWG, schematics, FEA/CFD/SPICE, 3D printing & renders.': '带实时 3D 查看器的参数化建模、PCB 设计与物理仿真工具。',
+    'Review pull requests, triage issues, debug GitHub Actions runs, and call the GitHub API from your AI tools.': '审阅 PR、分拣 Issue、排查 GitHub Actions 并直接调用 GitHub API。',
+    'Work with local Obsidian vaults using the Obsidian CLI and skills for Markdown, Bases, Canvas, Sync and Publish, web extraction, and templates.': '通过 CLI 与技能管理本地 Obsidian 知识库、白板、同步发布与模板。',
+    'Accept payments and grow your business.': '接入在线支付并管理商业收款。',
+    'Automate workflows across 10,000+ apps.': '跨 10,000+ 应用实现自动化工作流。',
+    'Up-to-date documentation lookup.': '实时检索最新官方开发文档。',
+    'Tools to work with molecules, their properties, and the data associated with them.': '用于分子结构、理化性质及相关科研数据处理与分析的化学信息学工具集。',
+    'Tools to analyze protein sequence, structure, function, interactions, and pathways.': '用于蛋白质序列、三维结构、功能注释、互作网络与生物通路分析的工具集。',
+    'Build, deploy, and manage Google Cloud with gcloud CLI safety, IAM/ADC authentication, project onboarding, and resource management.': '提供 gcloud CLI 安全护栏、IAM/ADC 认证、项目初始化及 Google Cloud 部署管理指南。',
+    'Build applications and shell workflows with the Gemini Interactions API, Decisions API, Live API, Embeddings and more.': '基于 Gemini Interactions / Live / Embeddings 等 API 构建应用与命令行工作流。',
+    'Installed': '已安装',
+    'Install': '安装',
+    'Add': '添加',
+    'Added': '已添加',
+    'Needs setup': '需要设置',
+    'Official': '官方',
+    'Partner': '合作伙伴',
+    'Featured': '精选推荐',
+  };
+
+  function translateMarketplace() {
+    if ((document.documentElement.getAttribute('lang') || '').toLowerCase() !== 'zh-cn') return;
+    if (!window.location.pathname.includes('/customizations')) return;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = walker.nextNode())) {
+      const p = node.parentElement;
+      if (!p || p.closest('code, pre, [contenteditable="true"], input, textarea')) continue;
+      const raw = node.nodeValue || '';
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 260) continue;
+      if (EXACT_MAP[trimmed]) {
+        const next = raw.replace(trimmed, EXACT_MAP[trimmed]);
+        if (node.nodeValue !== next) node.nodeValue = next;
+      }
+    }
+  }
+
+  translateMarketplace();
+  window.__ag_marketplace_zh_timer = setInterval(translateMarketplace, 1500);
+
+  if (Array.isArray(window.__ag_cleanup_fns)) {
+    window.__ag_cleanup_fns.push(() => {
+      if (window.__ag_marketplace_zh_timer) {
+        clearInterval(window.__ag_marketplace_zh_timer);
+        window.__ag_marketplace_zh_timer = null;
+      }
+    });
+  }
+})();
+/* __AG_MARKETPLACE_ZH_END__ */
